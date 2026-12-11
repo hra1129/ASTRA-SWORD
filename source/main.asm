@@ -58,6 +58,7 @@
 ; =============================================================================
 
 		include		"msx.asm"
+		include		"map_layout.inc"	; VER 1.2: tile map layout (gen_maps.py)
 
 ; -----------------------------------------------------------------------------
 ;	Work area (page 3 RAM). zma's SPACE emits bytes into the file,
@@ -125,7 +126,9 @@ WK_MSG_EBYTE2	:= 0xC155		; right edge byte value
 WK_MSG_TROW		:= 0xC156		; text row counter inside msg_draw
 WK_SE_MIX		:= 0xC157		; mixer value of the active effect (rewritten
 								; every frame: BIOS GTTRIG also writes R7)
-WK_MSGBUF		:= 0xC160		; message row byte buffer (129 bytes)
+WK_MSGBUF		:= 0xC600		; message/title row buffer (256 bytes,
+								; SCREEN 8: one byte per dot; moved
+								; out of the crowded C1xx block)
 
 ; M6: game framework / SRAM save state
 WK_MSG_MODE		:= 0xC010		; message window mode (0 = inn, 1 = game over)
@@ -150,6 +153,37 @@ WK_SHOP_ITEM	:= 0xC070		; M9: shop cursor (0 = sword, 1 = herb)
 WK_SHOP_DENY	:= 0xC071		; M9: 1 = the "NOT ENOUGH GOLD." line is up
 WK_TINT			:= 0xC072		; M9: sword tint target colour
 WK_TINT_PAT		:= 0xC073		; M9: pattern number being tint-written
+
+; VER 1.2: tile map state and the generalised boss state.
+WK_MAPBANK		:= 0xC074		; ROM bank of the current area's tile map
+WK_MAPPTR		:= 0xC075		; map address in the 0x8000 window (u16)
+WK_COLS			:= 0xC077		; area width in tile columns
+WK_COLIDX		:= 0xC091		; scratch: column index in terrain queries
+WK_BOSS_KIND	:= 0xC078		; 0 = VALG (mid-boss), 1 = NULGARDE (final)
+WK_ARENA_MIN	:= 0xC079		; player seal while the boss fight runs (u16)
+WK_ARENA_MAX	:= 0xC07B		; (u16)
+WK_AMIN15		:= 0xC092		; WK_ARENA_MIN - 15 (wave despawn bound, u16)
+WK_BMIN_X		:= 0xC07D		; boss body clamp (u16)
+WK_BMAX_X		:= 0xC07F		; (u16)
+WK_BOSS_PH2		:= 0xC081		; phase 2 at or below this HP
+WK_BOSS_GOLDW	:= 0xC082		; gold paid by this boss (u16)
+WK_BOSS_SPD1	:= 0xC084		; walk / drift speeds, phase 1 / 2
+WK_BOSS_SPD2	:= 0xC085
+WK_BOSS_WU1		:= 0xC086		; wind-up frames, phase 1 / 2
+WK_BOSS_WU2		:= 0xC087
+WK_BOSS_RS1		:= 0xC088		; rest frames, phase 1 / 2
+WK_BOSS_RS2		:= 0xC089
+WK_BOSS_LR1		:= 0xC08A		; landing rest frames, phase 1 / 2
+WK_BOSS_LR2		:= 0xC08B
+WK_BOSS_ALT		:= 0xC08C		; NULGARDE: leap / cast alternation toggle
+WK_WAVEA_Y		:= 0xC08D		; per-slot projectile attribute Y
+WK_WAVEB_Y		:= 0xC08E
+WK_WAVEA_T		:= 0xC08F		; per-slot projectile pattern (wave / bolt)
+WK_WAVEB_T		:= 0xC090
+WK_COLBUF		:= 0xC37A		; one map column, 27 cells (VER 1.2)
+WK_COLTOP		:= 0xC400		; per-column first-solid top (192 bytes)
+WK_STAGE		:= 0xC500		; staged sprite tile from bank 3 (128 bytes)
+SPRT_BANK		:= 3			; ROM bank of the VER 1.2 sprite tiles
 
 ; M7: area system state. The current area's descriptor (see
 ; area_table) is expanded into these variables by load_area;
@@ -238,9 +272,14 @@ WORLD_W			:= 1280			; M6 world width (only the msg_restore
 STEP_SNAP		:= 8			; grounded steps of at most this height are walked up
 RING_LOOKAHEAD	:= 96			; ring is drawn this far past the window edges
 
-; M7: areas (see area_table / SPEC2 section 2)
-AREA_COUNT		:= 4
-RECT_DIR_ADDR	:= 0x8004		; bank 2: rect table pointer directory
+; M7: areas (see area_table / SPEC2 section 2). VER 1.2 adds
+; the fifth area (the black corridor) and replaces the bank-2
+; rectangle directory with the tile tables.
+AREA_COUNT		:= 5
+TILE_ATTR_ADDR	:= 0x8004		; bank 2: tile attribute table (bit0 = solid)
+TILE_FLAT_ADDR	:= 0x8104		; bank 2: tile flat-colour table
+TILEGFX_BANK	:= 4			; ROM bank of the background tile sheet
+MAP_ROWS		:= 27			; tile rows per map column (216 lines)
 
 ; M4 constants
 HP_MAX			:= 16			; player HP (also the start value)
@@ -280,6 +319,14 @@ SE_ROAR			:= 8			; M8: the boss's roar (door speech / death)
 SE_BHIT			:= 9			; M8: a sword hit landing on the boss
 
 ; M8 constants: the boss fight (SPEC2 section 3)
+WALK_TILE_A		:= 250			; VER 1.2: player walk frames A / B
+WALK_TILE_B		:= 251
+MOCO_TILE_B		:= 252			; VER 1.2: enemy second frames
+DASH_TILE_B		:= 253
+FLAPPY_TILE_B	:= 254
+BOLT_TILE		:= 255			; VER 1.2: NULGARDE's abyss bolt
+FINAL_DOOR_MIN_X	:= 448		; player X range facing the final door
+FINAL_DOOR_MAX_X	:= 496
 BOSS_TILE_TL	:= 242			; boss tiles live in the PY=15 band
 BOSS_TILE_TR	:= 243
 BOSS_TILE_BL	:= 244
@@ -352,13 +399,23 @@ SRAM_SEL		:= 0x40			; bank register value that selects SRAM
 SRAM_BANK3		:= 3			; normal bank mapped at 0xA000-0xBFFF
 SRAM_BASE		:= 0xA000		; window base while SRAM is selected
 SRAM_SCRATCH	:= 0xA1F0		; SRAM offset 0x01F0: boot probe scratch byte
-SAVE_VER		:= 1			; save record format version
+SAVE_VER		:= 2			; save record format version (VER 1.2:
+							; v1 records no longer validate, so a
+							; VER 1.1 save simply hides CONTINUE)
 SWORD_LV_MAX	:= 3			; highest sword level value (Lv4)
 
 VDP_PORT4		:= 0x9C			; interrupt clear / LockExtReg port
 
-VRAM_SAT3		:= 0x7600		; sprite mode 3 attribute table (R#5/R#11)
-VRAM_SPT3		:= 0x7800		; sprite mode 3 pattern sheet (R#6)
+; SCREEN 8 (VER 1.2 G7 layout, VRAM 256 KiB): the mode 3
+; attribute table lives at 0x30000 and the pattern sheet at
+; 0x28000. vram_write_addr takes the low 16 bits in HL and
+; bits 17-16 in A, so the constants below are the low halves;
+; SAT3_HI / SPT3_HI are the matching A values.
+VRAM_SAT3		:= 0x0000		; low half of 0x30000 (R#5/R#11)
+VRAM_SPT3		:= 0x8000		; low half of 0x28000 (R#6)
+SAT3_HI			:= 3			; 0x30000 >> 16
+SPT3_HI			:= 2			; 0x28000 >> 16
+PAL_DATA_ADDR	:= 0x8204		; bank 2: 256-entry EPAL palette (768 B)
 
 		org			0x4000
 		rom_header	entry_point
@@ -393,6 +450,11 @@ entry_point::
 		out			[VDP_PORT4], a
 
 		call		init_screen
+
+		; VER 1.2: upload the background tile sheet to VRAM
+		; page 2 (the maps are read from ROM banks 5/6 later,
+		; per area, by load_area / draw_column).
+		call		upload_tile_sheet
 
 		; M6: sprites and sound are initialised once at boot;
 		; the per-run state (player, enemies, camera, ring) is
@@ -520,16 +582,23 @@ vdp_wreg::
 		endscope
 
 ; -----------------------------------------------------------------------------
-;	Set VRAM write address. A14-A16 live in R#14, so it is set from the
-;	address bits 15-14 first (all addresses used here are below 0x10000).
-;	in)  HL = VRAM address
+;	Set VRAM write address (18 bits, SCREEN 8 / 256 KiB VRAM).
+;	R#14 holds A17-A14: bits 17-16 arrive in A, bits 15-14 are
+;	H bits 7-6.
+;	in)  HL = address bits 15-0, A = address bits 17-16
 ; -----------------------------------------------------------------------------
 		scope		sc_vram_write_addr
 vram_write_addr::
+		ld			c, a			; C = bits 17-16 (clobber-safe)
 		ld			a, h
 		rlca
 		rlca
-		and			a, 0x03			; A14-A15 (H bits 7-6, via rotate-left)
+		and			a, 0x03			; A15-A14 (H bits 7-6)
+		ld			b, a
+		ld			a, c
+		add			a, a
+		add			a, a			; bits 17-16 -> R#14 bits 3-2
+		or			a, b
 		ld			b, 14
 		call		vdp_wreg
 		ld			a, l
@@ -572,8 +641,8 @@ wait_cmd::
 ; -----------------------------------------------------------------------------
 		scope		sc_init_screen
 init_screen::
-		ld			a, 5
-		call		CHGMOD
+		ld			a, 8
+		call		CHGMOD			; SCREEN 8 (Graphic 7)
 
 		; This game polls the VDP and never services interrupts.
 		; Disable the VDP interrupt (R#1 bit5, IE): the BIOS IRQ
@@ -585,26 +654,32 @@ init_screen::
 		ld			b, 1
 		call		vdp_wreg
 
-		; Extended mode: R#21 bit0 (V58) = 0. Bits 7-1 are fixed
+		; Extended mode: R#21 bit0 (V58) = 0 (also selects the
+		; 256 KiB VRAM mode). Bits 7-1 are fixed
 		; (0 0 1 1 1 0 1), so the value written is 0x3A.
 		ld			a, 0x3A
 		ld			b, 21
 		call		vdp_wreg
 
-		; Sprite mode 3: R#20 bit3 (SP3) = 1, all other bits 0.
-		ld			a, 0x08
+		; R#20: bit3 (SP3) = 1 (sprite mode 3), bit4 (EPAL) = 1
+		; (256-colour palette; sprite mode 3 then reads palette
+		; group 0 = entries 0-15 via PS = 0, and Graphic 7 dots
+		; are palette indices 0-255). S16 (bit7) is meaningless
+		; in mode 3 and stays 0.
+		ld			a, 0x18
 		ld			b, 20
 		call		vdp_wreg
 
-		; Sprite table bases: attribute table 0x7600, pattern
-		; sheet 0x7800 (SCREEN 5 defaults, set explicitly).
-		ld			a, 0xED			; R#5: SAT base 0x7600
+		; Sprite table bases (G7 layout): attribute table at
+		; 0x30000 (R#5 = 0x00, R#11 = 0x06), pattern sheet at
+		; 0x28000 (R#6 = 0x50).
+		xor			a, a			; R#5: SAT base low
 		ld			b, 5
 		call		vdp_wreg
-		ld			a, 0			; R#11: SAT base high bits
+		ld			a, 6			; R#11: SAT base high
 		ld			b, 11
 		call		vdp_wreg
-		ld			a, 0x0F			; R#6: pattern base 0x7800
+		ld			a, 0x50			; R#6: pattern base 0x28000
 		ld			b, 6
 		call		vdp_wreg
 
@@ -618,10 +693,18 @@ init_screen::
 		ld			a, 0x03
 		ld			b, 25
 		call		vdp_wreg
-		; Display page base = page 1 (odd). Multi-page scrolling
-		; is only active while R#2 selects an odd page (measured
-		; on the fork, M3.1); the ring order itself is page 0
-		; followed by page 1, and R#2 is never changed again.
+		; Display page base: R#2 = 0x3F, the same value VER 1.1
+		; used in G4. In bitmap modes the low bits of R#2 are
+		; not address bits (the 64 KiB page is selected by bit6
+		; = A17 = 0 -> pages 0x00000/0x10000 under SP2), and
+		; the all-ones low bits are what the fork renderer's
+		; line-address derivation requires: with R#2 = 0x20 the
+		; fork fetched only VRAM lines 0-7 (a uniform sky) even
+		; though VRAM held the correct picture -- measured
+		; 2026-12-12, see PROGRESS.md. (The G7 probe's uniform
+		; fills could not detect this; non-uniform content
+		; could.) On the book's addressing both values name
+		; page 0, so 0x3F is safe on hardware as well.
 		ld			a, 0x3F
 		ld			[RG2SAV], a
 		ld			b, 2
@@ -633,176 +716,100 @@ init_screen::
 		xor			a, a
 		ld			b, 27
 		call		vdp_wreg
+		; Backdrop (R#7): the book says EPAL makes this a
+		; palette number, but the fork renders it as a raw
+		; GRB332 byte (measured: 17 -> magenta). Index 1 is
+		; the one value that is dark under both readings
+		; (palette 1 = black; GRB332 0x01 = deep blue), so
+		; every area uses it; load_area re-points it per area
+		; from backdrop_table. The MSK band shows this.
+		ld			a, 1
+		ld			b, 7
+		call		vdp_wreg
 
-		; Palette: point R#16 at color 0, then send 16 colors (2 bytes each)
+		; Palette: point R#16 at entry 0, then stream the full
+		; 256-entry EPAL palette (R, G, B triples from bank 2;
+		; the pointer auto-increments per entry). Entries
+		; 16-255 are undefined at reset, so all are written.
 		xor			a, a
 		ld			b, 16
 		call		vdp_wreg
-		ld			hl, palette_data
-		ld			bc, (32 << 8) | IO_VDP_PORT2
+		ld			hl, PAL_DATA_ADDR
+		ld			b, 3			; 3 chunks of 256 bytes
+	is_pal:
+		push		bc
+		ld			bc, (0 << 8) | IO_VDP_PORT2	; B = 0 -> 256 bytes
 		otir
+		pop			bc
+		djnz		is_pal
 		ret
 		endscope
 
 ; -----------------------------------------------------------------------------
-;	Draw a vertical slice of the current area into a display page.
-;	in)  WK_SL_X0  = world X of the slice start (u16)
-;	     WK_SL_W   = slice width in dots (u16, 1-256)
-;	     WK_SL_CAM = camera X of the window the slice belongs to;
-;	                 screen X = world X - WK_SL_CAM
-;	     WK_SL_PAGE = target page (0/1); page 1 adds 256 to DY
-;	Every record of the current area's rectangle table (bank 2,
-;	WK_RECTPTR) is clipped against the slice and drawn with
-;	HMMV, in table order.
-;	Record format: flag(0 = rect, 0xFF = end), DX(u16 world), DY,
-;	NX, NY (all defw), color byte, ARG=0, CMD=0xC0.
+;	VER 1.2: the background is built from 8x8 tiles. The tile
+;	sheet (256 tiles, gen_tiles.py) lives on VRAM page 2
+;	(lines 512-575); upload_tile_sheet copies it there from
+;	ROM bank 4 at boot. Each area's map is column-major, 27
+;	cells per column, one byte per cell (the tile id). The
+;	ring machinery is unchanged: draw_chunk keeps its VER 1.1
+;	contract (HL = 64-aligned chunk start world X) but paints
+;	the chunk's eight columns from the map -- each column is
+;	fetched from the map bank into WK_COLBUF, then painted
+;	cell by cell: flat-coloured tiles as vertical HMMV runs
+;	(consecutive identical cells merge into one command),
+;	patterned tiles as single-cell HMMM copies from the sheet.
 ; -----------------------------------------------------------------------------
-		scope		sc_draw_slice
-draw_slice::
-		ld			hl, [WK_RECTPTR]
-		ld			[WK_TBLPTR], hl
-	rect_loop:
-		ld			hl, [WK_TBLPTR]
-		ld			a, [hl]
-		cp			a, 0xFF
-		ret			z
-		; read the record fields
-		inc			hl
-		ld			e, [hl]
-		inc			hl
-		ld			d, [hl]
-		inc			hl
-		ld			[WK_R_RX], de	; rect world X
-		ld			e, [hl]
-		inc			hl
-		inc			hl				; DY high byte is 0 by construction
-		ld			a, e
-		ld			[WK_R_RY], a	; rect Y
-		ld			e, [hl]
-		inc			hl
-		ld			d, [hl]
-		inc			hl
-		ld			[WK_R_RW], de	; rect width
-		ld			e, [hl]
-		inc			hl
-		inc			hl				; NY high byte is 0 by construction
-		ld			a, e
-		ld			[WK_R_RH], a	; rect height
-		ld			a, [hl]
-		inc			hl
-		ld			[WK_R_COL], a	; color byte
-		inc			hl				; skip ARG
-		inc			hl				; skip CMD
-		ld			[WK_TBLPTR], hl
 
-		; IX0 = max(RX, SL_X0)
-		ld			hl, [WK_R_RX]
-		ld			de, [WK_SL_X0]
-		or			a, a
-		sbc			hl, de
-		jr			nc, ix0_is_rx	; RX >= X0
-		ld			hl, [WK_SL_X0]
-		jr			ix0_done
-	ix0_is_rx:
-		ld			hl, [WK_R_RX]
-	ix0_done:
-		ld			[WK_IX0], hl
-
-		; T1 = RX + RW (rect end), T2 = SL_X0 + SL_W (slice end)
-		ld			hl, [WK_R_RX]
-		ld			de, [WK_R_RW]
-		add			hl, de
-		ld			[WK_T1], hl
-		ld			hl, [WK_SL_X0]
-		ld			de, [WK_SL_W]
-		add			hl, de
-		ld			[WK_T2], hl
-		; IX1 = min(T1, T2)
-		ld			hl, [WK_T1]
-		ld			de, [WK_T2]
-		or			a, a
-		sbc			hl, de
-		jr			nc, ix1_is_t2	; T1 >= T2
-		ld			hl, [WK_T1]
-		jr			ix1_done
-	ix1_is_t2:
-		ld			hl, [WK_T2]
-	ix1_done:
-		ld			[WK_IX1], hl
-
-		; if IX0 >= IX1: nothing of this rect is inside the slice
-		ld			hl, [WK_IX0]
-		ld			de, [WK_IX1]
-		or			a, a
-		sbc			hl, de
-		jp			nc, rect_loop
-
-		; T1 = DX = IX0 - SL_CAM, T2 = NX = IX1 - IX0
-		ld			hl, [WK_IX0]
-		ld			de, [WK_SL_CAM]
-		or			a, a
-		sbc			hl, de
-		ld			[WK_T1], hl
-		ld			hl, [WK_IX1]
-		ld			de, [WK_IX0]
-		or			a, a
-		sbc			hl, de
-		ld			[WK_T2], hl
-
-		; build the HMMV parameter block (R#36..R#46)
-		ld			hl, WK_CMDBUF
-		ld			a, [WK_T1]
-		ld			[hl], a
-		inc			hl
-		ld			a, [WK_T1 + 1]
-		ld			[hl], a
-		inc			hl
-		ld			a, [WK_R_RY]
-		ld			[hl], a
-		inc			hl
-		ld			a, [WK_SL_PAGE]	; DY high: page adds 256
-		ld			[hl], a
-		inc			hl
-		ld			a, [WK_T2]
-		ld			[hl], a
-		inc			hl
-		ld			a, [WK_T2 + 1]
-		ld			[hl], a
-		inc			hl
-		ld			a, [WK_R_RH]
-		ld			[hl], a
-		inc			hl
+; Upload the tile sheet: ROM banks 4/5 -> VRAM 0x20000
+; (16 KiB, one byte per dot). The VRAM address is set
+; explicitly for each 8 KiB half (0x20000, then 0x24000).
+		scope		sc_upload_tile_sheet
+upload_tile_sheet::
+		ld			a, TILEGFX_BANK
+		ld			[WK_TINT], a	; current sheet bank (boot scratch)
+	uts_half:
+		ld			a, [WK_TINT]
+		ld			[0x7000], a		; tile graphics in the window
+		ld			a, 8
+		ld			b, 14
+		call		vdp_wreg		; R#14 = 8: VRAM base 0x20000
 		xor			a, a
-		ld			[hl], a
-		inc			hl
-		ld			a, [WK_R_COL]
-		ld			[hl], a
-		inc			hl
-		xor			a, a
-		ld			[hl], a			; ARG = 0
-		inc			hl
-		ld			a, 0xC0
-		ld			[hl], a			; CMD = HMMV
-
-		ld			a, 36
-		ld			b, 17
-		call		vdp_wreg		; R#17 = 36 (auto-increment)
-		ld			hl, WK_CMDBUF
-		ld			bc, (11 << 8) | IO_VDP_PORT3
+		out			[IO_VDP_PORT1], a	; address low byte = 0
+		ld			a, [WK_TINT]
+		sub			a, TILEGFX_BANK	; half index (0 / 1)
+		add			a, a
+		add			a, a
+		add			a, a
+		add			a, a
+		add			a, a			; * 32: half 1 -> +0x2000
+		or			a, 0x40
+		out			[IO_VDP_PORT1], a	; address high, write mode
+		ld			hl, 0x8000
+		ld			d, 32			; 32 blocks of 256 bytes = 8 KiB
+	uts_loop:
+		push		de
+		ld			bc, (0 << 8) | IO_VDP_PORT0	; B = 0 -> 256 bytes
 		otir
-		call		wait_cmd
-		jp			rect_loop
+		pop			de
+		dec			d
+		jr			nz, uts_loop
+		ld			a, [WK_TINT]
+		inc			a
+		ld			[WK_TINT], a
+		cp			a, TILEGFX_BANK + 2
+		jr			nz, uts_half
+		ld			a, 2
+		ld			[0x7000], a		; restore the data bank
+		ret
 		endscope
-
 
 ; -----------------------------------------------------------------------------
 ;	Draw one 64-dot chunk of the world into the 512-dot ring.
-;	in)  HL = chunk start world X (multiple of 64, 0-1216)
-;	A 64-aligned chunk never crosses a 256-dot ring page boundary,
-;	so the whole chunk lands in one VRAM page: ring position
-;	p = chunk mod 512, page = p / 256, DX = p mod 256. draw_slice
-;	computes DX = world X - WK_SL_CAM, so WK_SL_CAM is the chunk
-;	start with its low byte cleared, and WK_SL_PAGE is the page.
+;	in)  HL = chunk start world X (multiple of 64)
+;	A 64-aligned chunk never crosses a 256-dot ring page
+;	boundary, so the whole chunk lands in one VRAM page:
+;	ring position p = chunk mod 512, page = p / 256,
+;	DX = p mod 256 (then +8 per column).
 ; -----------------------------------------------------------------------------
 		scope		sc_draw_chunk
 draw_chunk::
@@ -810,12 +817,240 @@ draw_chunk::
 		ld			a, h
 		and			a, 0x01
 		ld			[WK_SL_PAGE], a
-		ld			l, 0			; SL_CAM = chunk & 0xFF00
-		ld			[WK_SL_CAM], hl
-		ld			hl, 64
-		ld			[WK_SL_W], hl
-		jp			draw_slice
+		ld			a, l
+		ld			[WK_T2], a		; ring DX of the first column
+		srl			h
+		rr			l
+		srl			h
+		rr			l
+		srl			h
+		rr			l				; HL = chunk / 8 = first column
+		ld			a, l
+		ld			[WK_COLIDX], a
+		ld			a, 8
+		ld			[WK_SL_W], a	; columns left in this chunk
+	dc_loop:
+		call		draw_column
+		ld			a, [WK_COLIDX]
+		inc			a
+		ld			[WK_COLIDX], a
+		ld			a, [WK_T2]
+		add			a, 8
+		ld			[WK_T2], a
+		ld			a, [WK_SL_W]
+		dec			a
+		ld			[WK_SL_W], a
+		jr			nz, dc_loop
+		ret
 		endscope
+
+; -----------------------------------------------------------------------------
+;	Paint one map column into the ring.
+;	in)  WK_COLIDX = map column, WK_T2 = ring DX (byte),
+;	     WK_SL_PAGE = ring page (0/1). DY = row * 8 (+256 on
+;	     page 1). Scratch: WK_T1 (cell cursor), WK_R_RY (row),
+;	     WK_R_COL (tile id), WK_R_RH (flat colour).
+; -----------------------------------------------------------------------------
+		scope		sc_draw_column
+draw_column::
+		; --- fetch the column into WK_COLBUF ---
+		ld			a, [WK_COLIDX]
+		ld			l, a
+		ld			h, 0
+		ld			e, l
+		ld			d, h			; DE = column
+		add			hl, hl
+		add			hl, de			; HL = column * 3
+		push		hl
+		add			hl, hl
+		add			hl, hl
+		add			hl, hl			; HL = column * 24
+		pop			de
+		add			hl, de			; HL = column * 27
+		ld			de, [WK_MAPPTR]
+		add			hl, de			; HL = the column's map address
+		ld			a, [WK_MAPBANK]
+		ld			[0x7000], a
+		ld			de, WK_COLBUF
+		ld			bc, MAP_ROWS
+		ldir
+		ld			a, 2
+		ld			[0x7000], a		; data bank back in the window
+		; --- paint the cells, row 0 at the top ---
+		ld			hl, WK_COLBUF
+		ld			[WK_T1], hl		; cell cursor
+		xor			a, a
+		ld			[WK_R_RY], a	; row
+	dcol_row:
+		ld			hl, [WK_T1]
+		ld			a, [hl]
+		ld			[WK_R_COL], a	; tile id
+		ld			e, a
+		ld			d, 0
+		ld			hl, TILE_FLAT_ADDR
+		add			hl, de
+		ld			a, [hl]			; flat colour or 0xFF
+		cp			a, 0xFF
+		jp			z, dcol_pat
+		ld			[WK_R_RH], a	; flat colour byte
+		; count the run of identical cells below this one
+		ld			hl, [WK_T1]
+		ld			b, 1			; run length
+	dcol_run:
+		ld			a, [WK_R_RY]
+		add			a, b
+		cp			a, MAP_ROWS
+		jr			nc, dcol_flat	; the run reaches the bottom
+		ld			e, b
+		ld			d, 0
+		push		hl
+		add			hl, de
+		ld			a, [hl]
+		pop			hl
+		ld			c, a
+		ld			a, [WK_R_COL]
+		cp			a, c
+		jr			nz, dcol_flat
+		inc			b
+		jr			dcol_run
+	dcol_flat:
+		; HMMV block (R#36..): DX, DY, NX = 8, NY = run * 8
+		ld			hl, WK_CMDBUF
+		ld			a, [WK_T2]
+		ld			[hl], a			; DX low
+		inc			hl
+		xor			a, a
+		ld			[hl], a			; DX high
+		inc			hl
+		ld			a, [WK_R_RY]
+		add			a, a
+		add			a, a
+		add			a, a
+		ld			[hl], a			; DY low = row * 8
+		inc			hl
+		ld			a, [WK_SL_PAGE]
+		ld			[hl], a			; DY high = page
+		inc			hl
+		ld			a, 8
+		ld			[hl], a			; NX low
+		inc			hl
+		xor			a, a
+		ld			[hl], a			; NX high
+		inc			hl
+		ld			a, b
+		add			a, a
+		add			a, a
+		add			a, a
+		ld			[hl], a			; NY low = run * 8
+		inc			hl
+		xor			a, a
+		ld			[hl], a			; NY high
+		inc			hl
+		ld			a, [WK_R_RH]
+		ld			[hl], a			; colour
+		inc			hl
+		xor			a, a
+		ld			[hl], a			; ARG = 0
+		inc			hl
+		ld			a, 0xC0
+		ld			[hl], a			; CMD = HMMV
+		push		bc				; keep the run length in B
+		ld			a, 36
+		ld			b, 17
+		call		vdp_wreg		; R#17 = 36 (auto-increment)
+		ld			hl, WK_CMDBUF
+		ld			bc, (11 << 8) | IO_VDP_PORT3
+		otir
+		call		wait_cmd
+		pop			bc				; B = run length again
+		; advance the cell cursor and the row by the run
+		ld			e, b
+		ld			d, 0
+		ld			hl, [WK_T1]
+		add			hl, de
+		ld			[WK_T1], hl
+		ld			a, [WK_R_RY]
+		add			a, b
+		ld			[WK_R_RY], a
+		cp			a, MAP_ROWS
+		jp			nz, dcol_row
+		ret
+	dcol_pat:
+		; HMMM one cell from the sheet (R#32..):
+		; SX = (tile & 31) * 8, SY = 512 + (tile >> 5) * 8
+		ld			hl, WK_CMDBUF
+		ld			a, [WK_R_COL]
+		and			a, 0x1F
+		add			a, a
+		add			a, a
+		add			a, a
+		ld			[hl], a			; SX low
+		inc			hl
+		xor			a, a
+		ld			[hl], a			; SX high
+		inc			hl
+		ld			a, [WK_R_COL]
+		and			a, 0xE0
+		rrca
+		rrca					; (tile >> 5) * 8 (block bits 7-5
+								; shifted onto bits 5-3)
+		ld			[hl], a			; SY low
+		inc			hl
+		ld			a, 2
+		ld			[hl], a			; SY high (page 2 -> +512)
+		inc			hl
+		ld			a, [WK_T2]
+		ld			[hl], a			; DX low
+		inc			hl
+		xor			a, a
+		ld			[hl], a			; DX high
+		inc			hl
+		ld			a, [WK_R_RY]
+		add			a, a
+		add			a, a
+		add			a, a
+		ld			[hl], a			; DY low = row * 8
+		inc			hl
+		ld			a, [WK_SL_PAGE]
+		ld			[hl], a			; DY high = page
+		inc			hl
+		ld			a, 8
+		ld			[hl], a			; NX low
+		inc			hl
+		xor			a, a
+		ld			[hl], a			; NX high
+		inc			hl
+		ld			a, 8
+		ld			[hl], a			; NY low
+		inc			hl
+		xor			a, a
+		ld			[hl], a			; NY high
+		inc			hl
+		ld			[hl], a			; (CMR unused)
+		inc			hl
+		ld			[hl], a			; ARG = 0
+		inc			hl
+		ld			a, 0x90
+		ld			[hl], a			; CMD = HMMM
+		ld			a, 32
+		ld			b, 17
+		call		vdp_wreg		; R#17 = 32 (auto-increment)
+		ld			hl, WK_CMDBUF
+		ld			bc, (15 << 8) | IO_VDP_PORT3
+		otir
+		call		wait_cmd
+		; advance one cell
+		ld			hl, [WK_T1]
+		inc			hl
+		ld			[WK_T1], hl
+		ld			a, [WK_R_RY]
+		inc			a
+		ld			[WK_R_RY], a
+		cp			a, MAP_ROWS
+		jp			nz, dcol_row
+		ret
+		endscope
+
 
 ; -----------------------------------------------------------------------------
 ;	Apply the hardware scroll registers from WK_CAMX.
@@ -1075,6 +1310,7 @@ write_tile::
 		push		hl
 		ld			h, d
 		ld			l, e
+		ld			a, SPT3_HI
 		call		vram_write_addr
 		pop			hl
 		push		bc
@@ -1153,6 +1389,7 @@ write_digit_tiles::
 		push		de
 		ld			h, d
 		ld			l, e
+		ld			a, SPT3_HI
 		call		vram_write_addr
 		ld			hl, WK_CMDBUF
 		ld			bc, (8 << 8) | IO_VDP_PORT0
@@ -1224,11 +1461,32 @@ init_sprites::
 		ld			hl, tile_orb
 		ld			a, ORB_TILE
 		call		write_tile
+		; VER 1.2: walk / second frames and the abyss bolt
+		; are staged in from ROM bank 3 (page 1 is full)
+		ld			hl, 512
+		ld			a, WALK_TILE_A
+		call		stage_tile
+		ld			hl, 640
+		ld			a, WALK_TILE_B
+		call		stage_tile
+		ld			hl, 768
+		ld			a, MOCO_TILE_B
+		call		stage_tile
+		ld			hl, 896
+		ld			a, DASH_TILE_B
+		call		stage_tile
+		ld			hl, 1024
+		ld			a, FLAPPY_TILE_B
+		call		stage_tile
+		ld			hl, 1152
+		ld			a, BOLT_TILE
+		call		stage_tile
 		call		write_digit_tiles
 
 		; All 27 planes start as terminators (Y = 216);
 		; update_sprite rewrites every plane on the first frame.
 		ld			hl, VRAM_SAT3
+		ld			a, SAT3_HI
 		call		vram_write_addr
 		ld			b, 27
 	ai_plane:
@@ -1243,6 +1501,50 @@ init_sprites::
 		pop			bc
 		djnz		ai_plane
 		ret
+		endscope
+
+; -----------------------------------------------------------------------------
+;	Stage one 128-byte tile from ROM bank 3 into RAM and
+;	write it to the pattern sheet.
+;	in) HL = offset inside bank 3, A = pattern number.
+; -----------------------------------------------------------------------------
+		scope		sc_stage_tile
+stage_tile::
+		ld			[WK_TINT_PAT], a
+		ld			de, 0x8000
+		add			hl, de
+		ld			a, SPRT_BANK
+		ld			[0x7000], a
+		ld			de, WK_STAGE
+		ld			bc, 128
+		ldir
+		ld			a, 2
+		ld			[0x7000], a		; data bank back in the window
+		ld			hl, WK_STAGE
+		ld			a, [WK_TINT_PAT]
+		jp			write_tile
+		endscope
+
+; -----------------------------------------------------------------------------
+;	Stage one tile from ROM bank 3 and write it with the
+;	sword tint applied (the walk frames hold the sword).
+;	in) HL = offset inside bank 3, A = pattern number.
+; -----------------------------------------------------------------------------
+		scope		sc_stage_tint_tile
+stage_tint_tile::
+		ld			[WK_TINT_PAT], a
+		ld			de, 0x8000
+		add			hl, de
+		ld			a, SPRT_BANK
+		ld			[0x7000], a
+		ld			de, WK_STAGE
+		ld			bc, 128
+		ldir
+		ld			a, 2
+		ld			[0x7000], a
+		ld			hl, WK_STAGE
+		ld			a, [WK_TINT_PAT]
+		jp			tint_tile
 		endscope
 
 ; -----------------------------------------------------------------------------
@@ -1270,6 +1572,12 @@ apply_sword_tint::
 		ld			hl, player_tile
 		xor			a, a			; PX0
 		call		tint_tile
+		ld			hl, 512
+		ld			a, WALK_TILE_A	; VER 1.2: the walk frames hold
+		call		stage_tint_tile	; the sword too (bank 3 data)
+		ld			hl, 640
+		ld			a, WALK_TILE_B
+		call		stage_tint_tile
 		ld			hl, sword_tile
 		ld			a, 1			; PX1
 		jp			tint_tile
@@ -1371,162 +1679,46 @@ wait_vblank::
 		ret
 		endscope
 
-; -----------------------------------------------------------------------------
-;	Building collision boxes (town, world X 0-255). Each box is solid
-;	from its roof top down to the ground line, so no head-bump check
-;	is needed: the player can only enter a box's x-range from above
-;	its roof (see SPEC section 5).
-;	Side clamps use the BODY width (the visible wall), while landing
-;	and support use the ROOF width, so the player can stand on the
-;	roof overhang (M3.1, user feedback). The widths come from the
-;	drawing rectangles in data.asm.
-;	Format: body_left, body_right (exclusive), roof_left,
-;	        roof_right (exclusive), roof_top. 0xFF terminates.
-;	Box A: body x16-63,  roof x12-67,  top y80
-;	Box B: body x88-127, roof x84-131, top y96
-;	Box C: body x160-215, roof x156-219, top y88
-; -----------------------------------------------------------------------------
-box_table::
-		defb		16, 64, 12, 68, 80
-		defb		88, 128, 84, 132, 96
-		defb		160, 216, 156, 220, 88
-		defb		0xFF
+; VER 1.2: the VER 1.1 building collision boxes are gone.
+; The town's buildings are non-solid background tiles
+; now (see gen_maps.py); the player walks in front of
+; them, as the user directed.
 
 ; -----------------------------------------------------------------------------
-;	Area descriptors (M7). One record per area:
-;	  +0 width (u16), +2 segment table, +4 enemy table,
-;	  +6 BGM song id, +7 pad.
-;	The rectangle table pointer comes from the bank-2 directory
-;	(RECT_DIR_ADDR + 2 * area). load_area expands a descriptor
-;	into WK_WORLD_W / WK_WMAX_X / WK_CAM_MAX / WK_SEGPTR /
-;	WK_RECTPTR / WK_BGM_DESIRED and (re)populates the enemies.
+;	Area descriptors (M7; VER 1.2 layout). One record per area:
+;	  +0 width (u16), +2 enemy table, +4 BGM song id,
+;	  +5 tile map bank, +6 tile map offset inside the bank.
+;	load_area expands a descriptor into WK_WORLD_W /
+;	WK_WMAX_X / WK_CAM_MAX / WK_MAPBANK / WK_MAPPTR /
+;	WK_BGM_DESIRED, builds the column-top table from the
+;	map and (re)populates the enemies.
 ;	Design rule: every area starts and ends on a top-168 flat,
 ;	so an area transition can always place the player grounded
-;	at Y = GROUND_Y on the far side.
+;	at Y = GROUND_Y on the far side. The tower's east edge is
+;	a wall: area 4 (the black corridor) is entered through
+;	the tower's black door only.
 ; -----------------------------------------------------------------------------
+; Backdrop palette index per area (R#7): sky high for the
+; outdoor areas, cave darkness, tower wall, the void.
+backdrop_table::
+		defb		1, 1, 1, 1, 1
+
 area_table::
-		defw		256, seg_town, en_town
-		defb		0, 0
-		defw		1536, seg_field, en_field
-		defb		1, 0
-		defw		1024, seg_cave, en_cave
-		defb		2, 0
-		defw		768, seg_tower, en_tower
-		defb		3, 0
-
-; -----------------------------------------------------------------------------
-;	Terrain segments, per area. Format: start X (defw), ground
-;	top Y (defb), terminated by a start of 0xFFFF. A segment spans
-;	up to the next segment's start (the last one up to the area
-;	width). Walked slopes are cut into 8-dot steps (STEP_SNAP);
-;	bigger rises need a jump (the field's 24-dot step at 640,
-;	the cave's two 16-dot steps at 608 / 672).
-; -----------------------------------------------------------------------------
-seg_town::
-		defw		0
-		defb		168
-		defw		0xFFFF
-
-seg_field::
-		defw		0
-		defb		168
-		defw		192
-		defb		160
-		defw		240
-		defb		152
-		defw		288
-		defb		144
-		defw		336
-		defb		136
-		defw		416
-		defb		144
-		defw		448
-		defb		152
-		defw		480
-		defb		160
-		defw		512
-		defb		168
-		defw		576
-		defb		160
-		defw		608
-		defb		152
-		defw		640
-		defb		128
-		defw		768
-		defb		136
-		defw		800
-		defb		144
-		defw		832
-		defb		152
-		defw		864
-		defb		160
-		defw		896
-		defb		168
-		defw		1088
-		defb		160
-		defw		1136
-		defb		152
-		defw		1184
-		defb		144
-		defw		1232
-		defb		152
-		defw		1280
-		defb		160
-		defw		1328
-		defb		168
-		defw		1408
-		defb		160
-		defw		1456
-		defb		152
-		defw		1488
-		defb		160
-		defw		1512
-		defb		168
-		defw		0xFFFF
-
-seg_cave::
-		defw		0
-		defb		168
-		defw		160
-		defb		160
-		defw		224
-		defb		152
-		defw		288
-		defb		144
-		defw		352
-		defb		152
-		defw		416
-		defb		160
-		defw		480
-		defb		168
-		defw		608
-		defb		152
-		defw		672
-		defb		136
-		defw		736
-		defb		152
-		defw		800
-		defb		160
-		defw		864
-		defb		168
-		defw		0xFFFF
-
-seg_tower::
-		defw		0
-		defb		168
-		defw		256
-		defb		160
-		defw		320
-		defb		152
-		defw		384
-		defb		144
-		defw		448
-		defb		152
-		defw		512
-		defb		160
-		defw		576
-		defb		168
-		defw		0xFFFF
+		defw		256, en_town
+		defb		0, MAP_TOWN_BANK
+		defw		MAP_TOWN_OFFS
+		defw		1536, en_field
+		defb		1, MAP_FIELD_BANK
+		defw		MAP_FIELD_OFFS
+		defw		1024, en_cave
+		defb		2, MAP_CAVE_BANK
+		defw		MAP_CAVE_OFFS
+		defw		768, en_tower
+		defb		3, MAP_TOWER_BANK
+		defw		MAP_TOWER_OFFS
+		defw		512, en_final
+		defb		3, MAP_FINAL_BANK
+		defw		MAP_FINAL_OFFS
 
 ; -----------------------------------------------------------------------------
 ;	Enemy placement tables (M7), one per area. Format: count
@@ -1652,6 +1844,9 @@ en_tower::
 		defw		600, 736
 		defb		168, 0, 0, 0, 4, 0
 
+en_final::
+		defb		0
+
 ; Per-type data: sprite tile (PX) and kill gold (SPEC2 section 4).
 enemy_tile_table::
 		defb		2, 240, 241			; moco, flappy, dashhorn (M8: PY15 band)
@@ -1681,8 +1876,9 @@ sine_table::
 		defb		-16, -16, -16, -15, -15, -14, -13, -12, -11, -9, -8, -6, -5, -3, -2, 0
 
 ; -----------------------------------------------------------------------------
-;	Load an area (M7): expand its descriptor into the work
-;	variables and populate its enemies. In) A = area id.
+;	Load an area: expand its descriptor into the work
+;	variables, build the column-top table from its tile map
+;	and populate its enemies. In) A = area id.
 ;	Clobbers A, BC, DE, HL. Does not move the player or the
 ;	camera: callers place the player, then call
 ;	reset_ring_current to rebuild the scroll ring.
@@ -1692,6 +1888,17 @@ sine_table::
 		scope		sc_load_area
 load_area::
 		ld			[WK_AREA], a
+		; backdrop (R#7) follows the area: it is the palette
+		; index the MSK band and the screen border show.
+		push		af
+		ld			l, a
+		ld			h, 0
+		ld			de, backdrop_table
+		add			hl, de
+		ld			a, [hl]
+		ld			b, 7
+		call		vdp_wreg
+		pop			af
 		ld			l, a
 		ld			h, 0
 		add			hl, hl
@@ -1721,25 +1928,83 @@ load_area::
 		inc			hl
 		ld			d, [hl]
 		inc			hl
-		ld			[WK_SEGPTR], de
-		ld			e, [hl]
-		inc			hl
-		ld			d, [hl]
-		inc			hl
 		push		de				; enemy table (for init_enemies)
 		ld			a, [hl]			; BGM song id
+		inc			hl
 		ld			[WK_BGM_DESIRED], a
-		; rectangle table pointer from the bank-2 directory
-		ld			a, [WK_AREA]
-		add			a, a
-		ld			e, a
-		ld			d, 0
-		ld			hl, RECT_DIR_ADDR
-		add			hl, de
+		ld			a, [hl]			; tile map bank
+		inc			hl
+		ld			[WK_MAPBANK], a
 		ld			e, [hl]
 		inc			hl
-		ld			d, [hl]
-		ld			[WK_RECTPTR], de
+		ld			d, [hl]			; tile map offset inside its bank
+		ld			hl, 0x8000
+		add			hl, de
+		ld			[WK_MAPPTR], hl
+		; column count = width / 8
+		ld			hl, [WK_WORLD_W]
+		srl			h
+		rr			l
+		srl			h
+		rr			l
+		srl			h
+		rr			l
+		ld			a, l
+		ld			[WK_COLS], a
+		; --- build WK_COLTOP: for every column, the top of
+		; its first solid tile (0xFF when it has none) ---
+		ld			hl, [WK_MAPPTR]
+		ld			[WK_T1], hl		; map cursor
+		ld			hl, WK_COLTOP
+		ld			[WK_T2], hl		; tops cursor
+		ld			a, [WK_COLS]
+		ld			[WK_EN_I], a	; columns left (init-time reuse)
+	la_col_loop:
+		ld			hl, [WK_T1]
+		ld			a, [WK_MAPBANK]
+		ld			[0x7000], a
+		ld			de, WK_COLBUF
+		ld			bc, MAP_ROWS
+		ldir
+		ld			[WK_T1], hl
+		ld			a, 2
+		ld			[0x7000], a		; data bank back in the window
+		; scan the column for its first solid tile
+		ld			hl, WK_COLBUF
+		ld			b, MAP_ROWS
+		ld			c, 0			; row
+	la_scan:
+		ld			a, [hl]
+		inc			hl
+		push		hl
+		push		bc
+		ld			e, a
+		ld			d, 0
+		ld			hl, TILE_ATTR_ADDR
+		add			hl, de
+		ld			a, [hl]
+		pop			bc
+		pop			hl
+		and			a, 0x01
+		jr			nz, la_found
+		inc			c
+		djnz		la_scan
+		ld			a, 0xFF			; no solid tile in this column
+		jr			la_store
+	la_found:
+		ld			a, c
+		add			a, a
+		add			a, a
+		add			a, a			; top = row * 8
+	la_store:
+		ld			hl, [WK_T2]
+		ld			[hl], a
+		inc			hl
+		ld			[WK_T2], hl
+		ld			a, [WK_EN_I]
+		dec			a
+		ld			[WK_EN_I], a
+		jr			nz, la_col_loop
 		pop			hl				; enemy table
 		call		init_enemies
 		; progress flags: cave / tower reached
@@ -2165,16 +2430,43 @@ update_enemies::
 ; -----------------------------------------------------------------------------
 		scope		sc_try_boss_door
 try_boss_door::
-		; tower area only, grounded on the flat, facing the door
-		ld			a, [WK_AREA]
-		cp			a, 3
-		ret			nz
+		; grounded on the flat, facing a boss door
 		ld			a, [WK_ON_GROUND]
 		or			a, a
 		ret			z
 		ld			a, [WK_PLAYER_Y]
 		cp			a, GROUND_Y
 		ret			nz
+		ld			a, [WK_AREA]
+		cp			a, 3
+		jr			z, tbd_tower
+		cp			a, 4
+		ret			nz				; only the two boss doors exist
+		; --- the final door (area 4, east end) ---
+		ld			hl, [WK_PLAYER_X]
+		ld			de, FINAL_DOOR_MIN_X
+		or			a, a
+		sbc			hl, de
+		ret			c				; left of the door range
+		ld			hl, [WK_PLAYER_X]
+		ld			de, FINAL_DOOR_MAX_X + 1
+		or			a, a
+		sbc			hl, de
+		ret			nc				; right of the door range
+		call		tbd_gate
+		ret			nz				; fighting / speech already queued
+		ld			a, [WK_CLEAR]
+		or			a, a
+		jr			nz, tbd_quiet_f
+		ld			a, 1
+		ld			[WK_BOSS_KIND], a	; NULGARDE
+		ld			hl, msg_text_final
+		jr			tbd_challenge
+	tbd_quiet_f:
+		ld			hl, msg_text_quiet_final
+		jr			tbd_open
+	tbd_tower:
+		; --- the tower door (area 3, east end) ---
 		ld			hl, [WK_PLAYER_X]
 		ld			de, DOOR_MIN_X
 		or			a, a
@@ -2185,22 +2477,30 @@ try_boss_door::
 		or			a, a
 		sbc			hl, de
 		ret			nc				; right of the door range
-		ld			a, [WK_BOSS_ACT]
-		or			a, a
-		ret			nz				; already fighting / dying
-		ld			a, [WK_BOSS_PEND]
-		or			a, a
-		ret			nz				; the speech is already queued
+		call		tbd_gate
+		ret			nz				; fighting / speech already queued
 		ld			a, [WK_CLEAR]
 		or			a, a
 		jr			nz, tbd_quiet
-		; the challenge: speech first, the fight on window close
+		; VALG beaten? then the door leads to the black corridor
+		ld			a, [WK_FLAGS]
+		and			a, 0x08
+		jr			nz, tbd_enter_final
+		xor			a, a
+		ld			[WK_BOSS_KIND], a	; VALG
+		ld			hl, msg_text_boss
+	tbd_challenge:
+		push		hl
 		ld			a, 1
 		ld			[WK_BOSS_PEND], a
 		ld			a, SE_ROAR
 		call		se_start
-		ld			hl, msg_text_boss
+		pop			hl
 		jr			tbd_open
+	tbd_enter_final:
+		ld			a, 3
+		ld			[WK_EXIT], a	; do_transition performs the switch
+		ret
 	tbd_quiet:
 		ld			hl, msg_text_quiet
 	tbd_open:
@@ -2210,6 +2510,18 @@ try_boss_door::
 		call		msg_draw
 		ld			a, 1
 		ld			[WK_MSG], a
+		ret
+		endscope
+
+; Shared door gate: returns Z when a challenge may start
+; (boss dormant and no speech queued), NZ otherwise.
+		scope		sc_tbd_gate
+tbd_gate::
+		ld			a, [WK_BOSS_ACT]
+		or			a, a
+		ret			nz
+		ld			a, [WK_BOSS_PEND]
+		or			a, a
 		ret
 		endscope
 
@@ -2223,12 +2535,93 @@ boss_start::
 		ld			[WK_BOSS_PEND], a
 		ld			a, 1
 		ld			[WK_BOSS_ACT], a
-		ld			hl, BOSS_SPAWN_X
-		ld			[WK_BOSS_X], hl
+		; expand the kind record into the work variables
+		ld			a, [WK_BOSS_KIND]
+		ld			l, a
+		ld			h, 0
+		add			hl, hl
+		add			hl, hl
+		add			hl, hl			; kind * 8
+		ld			e, l
+		ld			d, h
+		add			hl, hl			; kind * 16
+		add			hl, de			; kind * 24 (record size)
+		ld			de, boss_kind_table
+		add			hl, de
+		ld			a, [hl]
+		inc			hl
+		ld			[WK_BOSS_HP], a
+		ld			a, [hl]
+		inc			hl
+		ld			[WK_BOSS_PH2], a
+		ld			e, [hl]
+		inc			hl
+		ld			d, [hl]
+		inc			hl
+		ld			[WK_BOSS_GOLDW], de
+		ld			a, [hl]
+		inc			hl
+		ld			[WK_BOSS_SPD1], a
+		ld			a, [hl]
+		inc			hl
+		ld			[WK_BOSS_SPD2], a
+		ld			a, [hl]
+		inc			hl
+		ld			[WK_BOSS_WU1], a
+		ld			a, [hl]
+		inc			hl
+		ld			[WK_BOSS_WU2], a
+		ld			a, [hl]
+		inc			hl
+		ld			[WK_BOSS_RS1], a
+		ld			a, [hl]
+		inc			hl
+		ld			[WK_BOSS_RS2], a
+		ld			a, [hl]
+		inc			hl
+		ld			[WK_BOSS_LR1], a
+		ld			a, [hl]
+		inc			hl
+		ld			[WK_BOSS_LR2], a
+		ld			e, [hl]
+		inc			hl
+		ld			d, [hl]
+		inc			hl
+		ld			[WK_BOSS_X], de	; spawn X
+		ld			e, [hl]
+		inc			hl
+		ld			d, [hl]
+		inc			hl
+		ld			[WK_BMIN_X], de
+		ld			e, [hl]
+		inc			hl
+		ld			d, [hl]
+		inc			hl
+		ld			[WK_BMAX_X], de
+		ld			e, [hl]
+		inc			hl
+		ld			d, [hl]
+		inc			hl
+		ld			[WK_ARENA_MIN], de
+		push		hl				; keep the record cursor
+		ld			h, d
+		ld			l, e
+		ld			bc, -15
+		add			hl, bc
+		ld			[WK_AMIN15], hl	; wave despawn bound
+		pop			hl
+		ld			e, [hl]
+		inc			hl
+		ld			d, [hl]
+		inc			hl
+		ld			[WK_ARENA_MAX], de
+		ld			e, [hl]
+		inc			hl
+		ld			d, [hl]
+		ld			[WK_T2], de		; arena enemy clear threshold
+		; fixed state
 		ld			a, BOSS_TOP_Y
 		ld			[WK_BOSS_Y], a
-		ld			a, BOSS_HP_MAX
-		ld			[WK_BOSS_HP], a
 		xor			a, a
 		ld			[WK_BOSS_STATE], a	; walk
 		ld			[WK_BOSS_T], a
@@ -2236,10 +2629,19 @@ boss_start::
 		ld			[WK_BOSS_INV], a
 		ld			[WK_BOSS_VY], a
 		ld			[WK_BOSS_JT], a		; the first leap may come at once
+		ld			[WK_BOSS_ALT], a
 		ld			hl, -1
 		ld			[WK_WAVEA_X], hl
 		ld			[WK_WAVEB_X], hl
-		; the arena enemies (tower placements at X >= 560) leave
+		ld			a, WAVE_Y
+		ld			[WK_WAVEA_Y], a
+		ld			[WK_WAVEB_Y], a
+		ld			a, WAVE_TILE
+		ld			[WK_WAVEA_T], a
+		ld			[WK_WAVEB_T], a
+		call		write_boss_tiles	; the kind's face goes on stage
+		; the arena enemies (placements at X >= the kind's
+		; threshold) leave
 		xor			a, a
 		ld			[WK_EN_I], a
 	bs_loop:
@@ -2252,7 +2654,7 @@ boss_start::
 		jr			z, bs_next		; already dead
 		ld			l, [ix + 0]
 		ld			h, [ix + 1]
-		ld			de, 560
+		ld			de, [WK_T2]
 		or			a, a
 		sbc			hl, de
 		jr			c, bs_next		; west of the arena: it stays
@@ -2266,6 +2668,65 @@ boss_start::
 		ld			a, 4
 		ld			[WK_BGM_DESIRED], a	; boss theme at the loop boundary
 		ret
+		endscope
+
+; Per-kind boss parameters (VER 1.2). Record (24 bytes):
+; HP, phase-2 HP, gold (u16), speeds 1/2, wind-ups 1/2,
+; rests 1/2, landing rests 1/2, spawn X, boss min / max X,
+; arena min / max X, arena-enemy clear threshold X.
+boss_kind_table::
+		; kind 0: VALG, the tower mid-boss (VER 1.1 values;
+		; gold rebalanced 500 -> 300, the orb is not his)
+		defb		20, 10
+		defw		300
+		defb		1, 2
+		defb		24, 16
+		defb		30, 20
+		defb		36, 24
+		defw		608, 584, 720, 576, 752, 560
+		; kind 1: NULGARDE, king of the abyss (final boss):
+		; tougher, faster, and armed with the abyss bolt
+		defb		32, 16
+		defw		500
+		defb		2, 3
+		defb		20, 14
+		defb		26, 18
+		defb		30, 22
+		defw		416, 264, 448, 256, 496, 0
+
+; Write the current kind's four tiles over patterns 242-245,
+; so a fight always shows its own boss whatever happened
+; before (the two kinds share the pattern slots).
+		scope		sc_write_boss_tiles
+write_boss_tiles::
+		ld			a, [WK_BOSS_KIND]
+		or			a, a
+		jr			nz, wbt_nul
+		ld			hl, boss_tl_tile
+		ld			a, BOSS_TILE_TL
+		call		write_tile
+		ld			hl, boss_tr_tile
+		ld			a, BOSS_TILE_TR
+		call		write_tile
+		ld			hl, boss_bl_tile
+		ld			a, BOSS_TILE_BL
+		call		write_tile
+		ld			hl, boss_br_tile
+		ld			a, BOSS_TILE_BR
+		jp			write_tile
+	wbt_nul:
+		ld			hl, 0
+		ld			a, BOSS_TILE_TL
+		call		stage_tile
+		ld			hl, 128
+		ld			a, BOSS_TILE_TR
+		call		stage_tile
+		ld			hl, 256
+		ld			a, BOSS_TILE_BL
+		call		stage_tile
+		ld			hl, 384
+		ld			a, BOSS_TILE_BR
+		jp			stage_tile
 		endscope
 
 ; -----------------------------------------------------------------------------
@@ -2416,33 +2877,46 @@ boss_wave_x::
 		scope		sc_boss_clamp_x
 boss_clamp_x::
 		push		hl
-		ld			de, BOSS_MIN_X
+		ld			de, [WK_BMIN_X]
 		or			a, a
 		sbc			hl, de
 		pop			hl
 		jr			nc, bcx_hi		; at/above the minimum: fine
-		ld			hl, BOSS_MIN_X
+		ld			hl, [WK_BMIN_X]
 	bcx_hi:
 		push		hl
-		ld			de, BOSS_MAX_X
+		ld			de, [WK_BMAX_X]
 		or			a, a
 		sbc			hl, de
 		pop			hl
 		jr			c, bcx_done		; below the maximum: fine
 		jr			z, bcx_done
-		ld			hl, BOSS_MAX_X
+		ld			hl, [WK_BMAX_X]
 	bcx_done:
 		ret
 		endscope
 
 ; -----------------------------------------------------------------------------
-;	Boss walk state: face the player, step toward him at the
-;	phase speed, then either leap (timer permitting) or, when
-;	the gap closes to 8 dots, start the wind-up.
+;	Phase test for the current boss. out) carry set in phase 2
+;	(HP at or below the kind's threshold, WK_BOSS_PH2).
 ; -----------------------------------------------------------------------------
-		scope		sc_boss_walk
-boss_walk::
-		; face the player (centre against centre)
+		scope		sc_boss_is_ph2
+boss_is_ph2::
+		ld			a, [WK_BOSS_PH2]
+		ld			b, a
+		ld			a, [WK_BOSS_HP]
+		cp			a, b
+		ret			c				; HP < threshold: phase 2
+		ret			nz				; HP > threshold: phase 1
+		scf							; HP == threshold: phase 2
+		ret
+		endscope
+
+; -----------------------------------------------------------------------------
+;	Face the player (centre against centre) into WK_BOSS_DIR.
+; -----------------------------------------------------------------------------
+		scope		sc_boss_face
+boss_face::
 		ld			hl, [WK_BOSS_X]
 		ld			de, 16
 		add			hl, de
@@ -2452,19 +2926,32 @@ boss_walk::
 		add			hl, bc			; HL = player centre
 		or			a, a
 		sbc			hl, de
-		jr			c, bw_face_l	; the player is to the left
+		jr			c, bf_left		; the player is to the left
 		xor			a, a
 		ld			[WK_BOSS_DIR], a	; face right
-		jr			bw_move
-	bw_face_l:
+		ret
+	bf_left:
 		ld			a, 1
 		ld			[WK_BOSS_DIR], a
+		ret
+		endscope
+
+; -----------------------------------------------------------------------------
+;	Boss walk state: face the player, step toward him at the
+;	phase speed, then either leap (timer permitting) or, when
+;	the gap closes to 8 dots, start the wind-up. NULGARDE
+;	alternates leaps with abyss-bolt casts (state 5).
+; -----------------------------------------------------------------------------
+		scope		sc_boss_walk
+boss_walk::
+		call		boss_face
 	bw_move:
-		ld			a, [WK_BOSS_HP]
-		cp			a, BOSS_PHASE2_HP + 1
-		ld			b, 1			; phase 1 speed
-		jr			nc, bw_step
-		ld			b, 2			; phase 2 speed
+		call		boss_is_ph2
+		ld			a, [WK_BOSS_SPD1]
+		jr			nc, bw_spd
+		ld			a, [WK_BOSS_SPD2]
+	bw_spd:
+		ld			b, a			; B = the phase walk speed
 	bw_step:
 		ld			hl, [WK_BOSS_X]
 		ld			a, [WK_BOSS_DIR]
@@ -2491,6 +2978,16 @@ boss_walk::
 		ld			a, [WK_BOSS_JT]
 		or			a, a
 		jr			nz, bw_gap		; the leap is not ready
+		; NULGARDE alternates: leap, cast, leap, cast...
+		ld			a, [WK_BOSS_KIND]
+		or			a, a
+		jr			z, bw_leap
+		ld			a, [WK_BOSS_ALT]
+		or			a, a
+		jr			nz, bw_cast
+		ld			a, 1
+		ld			[WK_BOSS_ALT], a
+	bw_leap:
 		ld			a, 4
 		ld			[WK_BOSS_STATE], a	; airborne
 		ld			a, BOSS_JUMP_VY
@@ -2499,6 +2996,16 @@ boss_walk::
 		ld			[WK_BOSS_JT], a
 		xor			a, a
 		ld			[WK_BOSS_T], a
+		ret
+	bw_cast:
+		xor			a, a
+		ld			[WK_BOSS_ALT], a
+		ld			a, 5
+		ld			[WK_BOSS_STATE], a	; cast
+		ld			a, 30
+		ld			[WK_BOSS_T], a
+		ld			a, BOSS_LEAP_GAP
+		ld			[WK_BOSS_JT], a
 		ret
 	bw_gap:
 		; the gap between the two spans (0 when they overlap)
@@ -2528,11 +3035,10 @@ boss_walk::
 		ret			nc				; gap > 8: keep walking
 		ld			a, 1
 		ld			[WK_BOSS_STATE], a	; wind-up
-		ld			a, [WK_BOSS_HP]
-		cp			a, BOSS_PHASE2_HP + 1
-		ld			a, BOSS_WINDUP1
+		call		boss_is_ph2
+		ld			a, [WK_BOSS_WU1]
 		jr			nc, bw_wu_set
-		ld			a, 16			; phase 2 wind-up
+		ld			a, [WK_BOSS_WU2]
 	bw_wu_set:
 		ld			[WK_BOSS_T], a
 		ret
@@ -2556,11 +3062,12 @@ boss_air::
 		inc			a
 		ld			[WK_BOSS_VY], a
 	ba_drift:
-		ld			a, [WK_BOSS_HP]
-		cp			a, BOSS_PHASE2_HP + 1
-		ld			b, 1
-		jr			nc, ba_step
-		ld			b, 2
+		call		boss_is_ph2
+		ld			a, [WK_BOSS_SPD1]
+		jr			nc, ba_spd
+		ld			a, [WK_BOSS_SPD2]
+	ba_spd:
+		ld			b, a
 	ba_step:
 		ld			hl, [WK_BOSS_X]
 		ld			a, [WK_BOSS_DIR]
@@ -2588,27 +3095,39 @@ boss_air::
 		ld			[WK_BOSS_VY], a
 		ld			a, 3
 		ld			[WK_BOSS_STATE], a	; rest
-		ld			a, [WK_BOSS_HP]
-		cp			a, BOSS_PHASE2_HP + 1
-		ld			a, BOSS_LAND_REST1
+		call		boss_is_ph2
+		ld			a, [WK_BOSS_LR1]
 		jr			nc, ba_rest_set
-		ld			a, 24			; phase 2 landing rest
+		ld			a, [WK_BOSS_LR2]
 	ba_rest_set:
 		ld			[WK_BOSS_T], a
-		; shockwave A runs toward the facing
+		; shockwave A runs toward the facing (a ground wave:
+		; the slot's Y and pattern are set accordingly)
 		ld			a, [WK_BOSS_DIR]
 		ld			[WK_WAVEA_DIR], a
 		call		boss_wave_x
 		ld			[WK_WAVEA_X], hl
-		; phase 2: shockwave B runs the other way
-		ld			a, [WK_BOSS_HP]
-		cp			a, BOSS_PHASE2_HP + 1
-		jr			nc, ba_se		; phase 1: one wave only
+		ld			a, WAVE_Y
+		ld			[WK_WAVEA_Y], a
+		ld			a, WAVE_TILE
+		ld			[WK_WAVEA_T], a
+		; shockwave B runs the other way: for VALG only in
+		; phase 2; NULGARDE always fires both ways
+		ld			a, [WK_BOSS_KIND]
+		or			a, a
+		jr			nz, ba_wave_b
+		call		boss_is_ph2
+		jr			nc, ba_se		; VALG phase 1: one wave only
+	ba_wave_b:
 		ld			a, [WK_BOSS_DIR]
 		xor			a, 1
 		ld			[WK_WAVEB_DIR], a
 		call		boss_wave_x
 		ld			[WK_WAVEB_X], hl
+		ld			a, WAVE_Y
+		ld			[WK_WAVEB_Y], a
+		ld			a, WAVE_TILE
+		ld			[WK_WAVEB_T], a
 	ba_se:
 		ld			a, SE_SWING		; the landing thud (noise burst)
 		call		se_start
@@ -2641,17 +3160,17 @@ update_waves::
 		sbc			hl, de
 	uwave_a_bounds:
 		push		hl
-		ld			de, ARENA_MIN_X - 15
+		ld			de, [WK_AMIN15]
 		or			a, a
 		sbc			hl, de
 		pop			hl
 		jr			c, uwa_off		; X + 16 <= arena left: out
 		push		hl
-		ld			de, 768
+		ld			de, [WK_WORLD_W]
 		or			a, a
 		sbc			hl, de
 		pop			hl
-		jr			nc, uwa_off		; X >= 768: out
+		jr			nc, uwa_off		; X >= area width: out
 		ld			[WK_WAVEA_X], hl
 		ld			a, [WK_INV_T]
 		or			a, a
@@ -2659,7 +3178,7 @@ update_waves::
 		ld			de, [WK_PLAYER_X]
 		call		overlap_x16		; HL = wave left, DE = player left
 		jr			nc, uwave_b
-		ld			a, WAVE_Y
+		ld			a, [WK_WAVEA_Y]
 		call		overlap_y16
 		jr			nc, uwave_b
 		call		apply_damage
@@ -2687,13 +3206,13 @@ update_waves::
 		sbc			hl, de
 	uwave_b_bounds:
 		push		hl
-		ld			de, ARENA_MIN_X - 15
+		ld			de, [WK_AMIN15]
 		or			a, a
 		sbc			hl, de
 		pop			hl
 		jr			c, uwb_off
 		push		hl
-		ld			de, 768
+		ld			de, [WK_WORLD_W]
 		or			a, a
 		sbc			hl, de
 		pop			hl
@@ -2705,7 +3224,7 @@ update_waves::
 		ld			de, [WK_PLAYER_X]
 		call		overlap_x16
 		ret			nc
-		ld			a, WAVE_Y
+		ld			a, [WK_WAVEB_Y]
 		call		overlap_y16
 		ret			nc
 		call		apply_damage
@@ -2743,18 +3262,71 @@ update_boss::
 		; dispatch on the state
 		ld			a, [WK_BOSS_STATE]
 		or			a, a
-		jr			z, ub_walk
+		jp			z, ub_walk
 		cp			a, 1
-		jr			z, ub_windup
+		jp			z, ub_windup
 		cp			a, 2
-		jr			z, ub_swing
+		jp			z, ub_swing
 		cp			a, 3
-		jr			z, ub_rest
+		jp			z, ub_rest
+		cp			a, 5
+		jp			z, ub_cast
 		call		boss_air		; state 4
-		jr			ub_hits
+		jp			ub_hits
+	ub_cast:
+		; NULGARDE's abyss bolt cast: face the player, loose
+		; bolt A as the timer passes 22, and (phase 2 only)
+		; bolt B as it passes 8; then rest.
+		call		boss_face
+		ld			a, [WK_BOSS_T]
+		dec			a
+		ld			[WK_BOSS_T], a
+		cp			a, 22
+		jr			nz, ub_cast_b
+		ld			a, [WK_BOSS_DIR]
+		ld			[WK_WAVEA_DIR], a
+		call		boss_wave_x
+		ld			[WK_WAVEA_X], hl
+		ld			a, [WK_BOSS_Y]
+		add			a, 6
+		ld			[WK_WAVEA_Y], a	; the bolt flies at chest height
+		ld			a, BOLT_TILE
+		ld			[WK_WAVEA_T], a
+		ld			a, SE_SWING
+		call		se_start
+	ub_cast_b:
+		call		boss_is_ph2
+		jr			nc, ub_cast_end	; phase 1: a single bolt
+		ld			a, [WK_BOSS_T]
+		cp			a, 8
+		jr			nz, ub_cast_end
+		ld			a, [WK_BOSS_DIR]
+		ld			[WK_WAVEB_DIR], a
+		call		boss_wave_x
+		ld			[WK_WAVEB_X], hl
+		ld			a, [WK_BOSS_Y]
+		add			a, 6
+		ld			[WK_WAVEB_Y], a
+		ld			a, BOLT_TILE
+		ld			[WK_WAVEB_T], a
+		ld			a, SE_SWING
+		call		se_start
+	ub_cast_end:
+		ld			a, [WK_BOSS_T]
+		or			a, a
+		jr			nz, ub_hits
+		ld			a, 3
+		ld			[WK_BOSS_STATE], a	; rest
+		call		boss_is_ph2
+		ld			a, [WK_BOSS_RS1]
+		jr			nc, ub_cast_rs
+		ld			a, [WK_BOSS_RS2]
+	ub_cast_rs:
+		ld			[WK_BOSS_T], a
+		jp			ub_hits
 	ub_walk:
 		call		boss_walk
-		jr			ub_hits
+		jp			ub_hits
 	ub_windup:
 		ld			a, [WK_BOSS_T]
 		dec			a
@@ -2766,7 +3338,7 @@ update_boss::
 		ld			[WK_BOSS_T], a
 		ld			a, SE_SWING
 		call		se_start
-		jr			ub_hits
+		jp			ub_hits
 	ub_swing:
 		ld			a, [WK_INV_T]
 		or			a, a
@@ -2782,14 +3354,13 @@ update_boss::
 		jr			nz, ub_hits
 		ld			a, 3
 		ld			[WK_BOSS_STATE], a	; rest
-		ld			a, [WK_BOSS_HP]
-		cp			a, BOSS_PHASE2_HP + 1
-		ld			a, BOSS_REST1
+		call		boss_is_ph2
+		ld			a, [WK_BOSS_RS1]
 		jr			nc, ub_rest_set
-		ld			a, 20			; phase 2 rest
+		ld			a, [WK_BOSS_RS2]
 	ub_rest_set:
 		ld			[WK_BOSS_T], a
-		jr			ub_hits
+		jp			ub_hits
 	ub_rest:
 		ld			a, [WK_BOSS_T]
 		dec			a
@@ -2868,16 +3439,16 @@ update_boss::
 		ld			hl, -1			; the waves die with him
 		ld			[WK_WAVEA_X], hl
 		ld			[WK_WAVEB_X], hl
-		; gold += BOSS_GOLD, capped at GOLD_MAX
+		; gold += the kind's reward, capped at GOLD_MAX
 		ld			hl, [WK_GOLD]
-		ld			de, BOSS_GOLD
+		ld			de, [WK_BOSS_GOLDW]
 		add			hl, de
 		ld			de, GOLD_MAX + 1
 		or			a, a
 		sbc			hl, de
 		jr			nc, ub_gold_cap	; reached 10000: cap
 		ld			hl, [WK_GOLD]
-		ld			de, BOSS_GOLD
+		ld			de, [WK_BOSS_GOLDW]
 		add			hl, de
 		jr			ub_gold_done
 	ub_gold_cap:
@@ -2892,6 +3463,27 @@ update_boss::
 		dec			a
 		ld			[WK_BOSS_T], a
 		ret			nz
+		ld			a, [WK_BOSS_KIND]
+		or			a, a
+		jr			nz, ub_dying_final
+		; VALG (the mid-boss) is down: the mid-boss flag is
+		; set (it rides the save record's flags byte), the
+		; seal lifts, and the black door stands open. The
+		; game does NOT end here -- the orb is still beyond.
+		xor			a, a
+		ld			[WK_BOSS_ACT], a
+		ld			a, [WK_FLAGS]
+		or			a, 0x08
+		ld			[WK_FLAGS], a
+		ld			hl, msg_text_door_open
+		ld			[WK_MSG_TEXT], hl
+		xor			a, a
+		ld			[WK_MSG_MODE], a
+		call		msg_draw
+		ld			a, 1
+		ld			[WK_MSG], a
+		ret
+	ub_dying_final:
 		xor			a, a
 		ld			[WK_BOSS_ACT], a
 		call		game_clear		; clear flag + immediate save
@@ -3056,183 +3648,144 @@ dash_move::
 		endscope
 
 ; -----------------------------------------------------------------------------
-;	Segment table iterator.
-;	in)  WK_Q_TBL = pointer to the current entry
-;	out) carry set when an entry was decoded into WK_Q_SEGSTART /
-;	     WK_Q_SEGTOP / WK_Q_SEGEND, WK_Q_TBL advanced to the next
-;	     entry; carry clear at the end of the table.
+;	Column terrain queries (VER 1.2). A map column IS a
+;	terrain segment: WK_COLTOP (built by load_area from the
+;	tile map's solid attributes) holds the top Y of the
+;	first solid tile of every column, so column c spans
+;	[c*8, c*8+8) at that top. The query routines keep their
+;	VER 1.1 names and contracts. The building boxes are
+;	gone: buildings are non-solid background tiles now.
 ; -----------------------------------------------------------------------------
-		scope		sc_seg_next
-seg_next::
-		ld			hl, [WK_Q_TBL]
-		ld			e, [hl]
-		inc			hl
-		ld			d, [hl]
-		inc			hl
-		ld			a, d
-		cp			a, 0xFF
-		jr			nz, sn_entry
-		ld			a, e
-		cp			a, 0xFF
-		jr			nz, sn_entry
-		xor			a, a			; end of table: carry clear
-		ret
-	sn_entry:
-		ld			[WK_Q_SEGSTART], de
-		ld			a, [hl]
-		inc			hl
-		ld			[WK_Q_SEGTOP], a
-		ld			[WK_Q_TBL], hl	; -> next entry's start
-		ld			e, [hl]
-		inc			hl
-		ld			d, [hl]
-		ld			a, d
-		cp			a, 0xFF
-		jr			nz, sn_have_end
-		ld			a, e
-		cp			a, 0xFF
-		jr			nz, sn_have_end
-		ld			de, [WK_WORLD_W]
-	sn_have_end:
-		ld			[WK_Q_SEGEND], de
-		scf
-		ret
-		endscope
 
+;	Top of a column's first solid tile.
+;	in)  A = column index; out) A = top. Destroys DE, HL.
 ; -----------------------------------------------------------------------------
-;	Overlap test between the query range [WK_Q_X, WK_Q_X+16) and the
-;	current segment [WK_Q_SEGSTART, WK_Q_SEGEND).
-;	out) carry set on overlap.
-; -----------------------------------------------------------------------------
-		scope		sc_seg_overlap
-seg_overlap::
-		ld			hl, [WK_Q_X]
-		ld			de, [WK_Q_SEGEND]
-		or			a, a
-		sbc			hl, de
-		jr			nc, so_no		; QX >= segment end
-		ld			hl, [WK_Q_X]
-		ld			de, 16
+		scope		sc_col_top
+col_top::
+		ld			l, a
+		ld			h, 0
+		ld			de, WK_COLTOP
 		add			hl, de
-		ld			de, [WK_Q_SEGSTART]
-		or			a, a
-		sbc			hl, de
-		jr			z, so_no		; QX+16 == segment start
-		jr			c, so_no		; QX+16 < segment start
-		scf
-		ret
-	so_no:
-		xor			a, a
+		ld			a, [hl]
 		ret
 		endscope
 
 ; -----------------------------------------------------------------------------
-;	Top of the terrain segment containing a point.
+;	Column span of a world X.
+;	in)  HL = world X; out) A = column index,
+;	     WK_Q_SEGSTART / WK_Q_SEGEND = [col*8, col*8+8).
+; -----------------------------------------------------------------------------
+		scope		sc_col_span
+col_span::
+		srl			h
+		rr			l
+		srl			h
+		rr			l
+		srl			h
+		rr			l				; HL = column
+		ld			a, l
+		ld			[WK_COLIDX], a
+		add			hl, hl
+		add			hl, hl
+		add			hl, hl			; HL = column * 8
+		ld			[WK_Q_SEGSTART], hl
+		ld			de, 8
+		add			hl, de
+		ld			[WK_Q_SEGEND], hl
+		ld			a, [WK_COLIDX]
+		ret
+		endscope
+
+; -----------------------------------------------------------------------------
+;	Top of the terrain column containing a point.
 ;	in)  HL = world X of the point
-;	out) A = segment top, WK_Q_SEGSTART / WK_Q_SEGEND = its span
+;	out) A = column top, WK_Q_SEGSTART / WK_Q_SEGEND = its span
 ; -----------------------------------------------------------------------------
 		scope		sc_seg_top_at_point
 seg_top_at_point::
-		ld			[WK_T1], hl
-		ld			hl, [WK_SEGPTR]
-		ld			[WK_Q_TBL], hl
-	stp_loop:
-		call		seg_next
-		jr			nc, stp_none
-		ld			hl, [WK_T1]
-		ld			de, [WK_Q_SEGSTART]
-		or			a, a
-		sbc			hl, de
-		jr			c, stp_loop		; point < segment start
-		ld			hl, [WK_T1]
-		ld			de, [WK_Q_SEGEND]
-		or			a, a
-		sbc			hl, de
-		jr			nc, stp_loop	; point >= segment end
-		ld			a, [WK_Q_SEGTOP]
-		ret
-	stp_none:
-		ld			a, GROUND_FEET	; unreachable; safest value
+		call		col_span		; A = column
+		jp			col_top			; A = its top
+		endscope
+
+; -----------------------------------------------------------------------------
+;	First and last column overlapped by [WK_Q_X, WK_Q_X+16).
+;	out) B = first column, C = last column.
+; -----------------------------------------------------------------------------
+		scope		sc_q_cols
+q_cols::
+		ld			hl, [WK_Q_X]
+		call		col_span
+		ld			b, a			; B = first column
+		ld			hl, [WK_Q_X]
+		ld			de, 15
+		add			hl, de
+		srl			h
+		rr			l
+		srl			h
+		rr			l
+		srl			h
+		rr			l
+		ld			a, l
+		ld			c, a			; C = last column
 		ret
 		endscope
 
 ; -----------------------------------------------------------------------------
 ;	Highest terrain top under the query range.
 ;	in)  WK_Q_X = range start (range is 16 dots wide)
-;	out) WK_Q_TOP = minimum top among overlapped segments
+;	out) WK_Q_TOP = minimum top among the overlapped columns
 ; -----------------------------------------------------------------------------
 		scope		sc_range_min_top
 range_min_top::
-		ld			hl, [WK_SEGPTR]
-		ld			[WK_Q_TBL], hl
 		ld			a, 0xFF
 		ld			[WK_Q_TOP], a
+		call		q_cols
 	rmt_loop:
-		call		seg_next
-		ret			nc
-		call		seg_overlap
-		jr			nc, rmt_loop
-		ld			a, [WK_Q_SEGTOP]
-		ld			b, a
-		ld			a, [WK_Q_TOP]
-		cp			a, b
-		jr			c, rmt_loop		; current min is higher (smaller)
-		jr			z, rmt_loop
 		ld			a, b
+		push		bc
+		call		col_top
+		pop			bc
+		ld			e, a			; E = this column's top
+		ld			a, [WK_Q_TOP]
+		cp			a, e
+		jr			c, rmt_next		; current min is higher (smaller)
+		jr			z, rmt_next
+		ld			a, e
 		ld			[WK_Q_TOP], a
+	rmt_next:
+		ld			a, b
+		cp			a, c
+		ret			z				; last column done
+		inc			b
 		jr			rmt_loop
 		endscope
 
 ; -----------------------------------------------------------------------------
-;	Is any terrain segment under the query range exactly at WK_Q_FEET?
+;	Is any column under the query range exactly at WK_Q_FEET?
 ;	in)  WK_Q_X = range start, WK_Q_FEET = feet line
 ;	out) carry set when found.
 ; -----------------------------------------------------------------------------
 		scope		sc_range_top_eq
 range_top_eq::
-		ld			hl, [WK_SEGPTR]
-		ld			[WK_Q_TBL], hl
+		call		q_cols
 	rte_loop:
-		call		seg_next
-		jr			nc, rte_no
-		call		seg_overlap
-		jr			nc, rte_loop
-		ld			a, [WK_Q_SEGTOP]
-		ld			b, a
+		ld			a, b
+		push		bc
+		call		col_top
+		pop			bc
+		ld			e, a
 		ld			a, [WK_Q_FEET]
-		cp			a, b
-		jr			nz, rte_loop
+		cp			a, e
+		jr			z, rte_yes
+		ld			a, b
+		cp			a, c
+		jr			z, rte_no
+		inc			b
+		jr			rte_loop
+	rte_yes:
 		scf
 		ret
 	rte_no:
-		xor			a, a
-		ret
-		endscope
-
-; -----------------------------------------------------------------------------
-;	Horizontal overlap test between the player and a building box.
-;	in)  B = box x_left, C = box x_right (exclusive)
-;	out) carry set if the player's x-range overlaps the box.
-;	Boxes live at world X < 256, so a player at world X >= 256
-;	never overlaps.
-; -----------------------------------------------------------------------------
-		scope		sc_player_overlaps_x16
-player_overlaps_x16::
-		ld			a, [WK_PLAYER_XH]
-		or			a, a
-		jr			nz, pox_no
-		ld			a, [WK_PLAYER_X]
-		cp			a, c			; player_left < right ?
-		jr			nc, pox_no
-		add			a, 16
-		jr			c, pox_yes		; player_right >= 256 > left
-		cp			a, b			; player_right > left ?
-		jr			z, pox_no
-		jr			c, pox_no
-	pox_yes:
-		scf
-		ret
-	pox_no:
 		xor			a, a
 		ret
 		endscope
@@ -3267,8 +3820,7 @@ ct_consider::
 
 ; -----------------------------------------------------------------------------
 ;	Highest surface crossed while falling from WK_Q_OLD feet to
-;	WK_Q_NEW feet, over the player's current x-range. Candidates
-;	are terrain segments and (in town) building boxes.
+;	WK_Q_NEW feet, over the player's current x-range.
 ;	in)  WK_Q_X = player world X, WK_Q_OLD / WK_Q_NEW = feet lines
 ;	out) carry set and A = top when a surface was crossed.
 ; -----------------------------------------------------------------------------
@@ -3276,47 +3828,19 @@ ct_consider::
 crossed_top::
 		ld			a, 0xFF
 		ld			[WK_Q_TOP], a
-		ld			hl, [WK_SEGPTR]
-		ld			[WK_Q_TBL], hl
-	ct_tloop:
-		call		seg_next
-		jr			nc, ct_boxes
-		call		seg_overlap
-		jr			nc, ct_tloop
-		call		ct_consider
-		jr			ct_tloop
-	ct_boxes:
-		; building roofs are landing candidates in the town
-		; only (M7: other areas have X < 256 too, so the area
-		; check must come first)
-		ld			a, [WK_AREA]
-		or			a, a
-		jr			nz, ct_done
-		ld			a, [WK_PLAYER_XH]
-		or			a, a
-		jr			nz, ct_done
-		ld			hl, box_table
-	ct_bloop:
-		ld			a, [hl]
-		cp			a, 0xFF
-		jr			z, ct_done
-		inc			hl				; skip body left
-		inc			hl				; skip body right
-		ld			a, [hl]
-		ld			b, a			; B = roof left
-		inc			hl
-		ld			a, [hl]
-		ld			c, a			; C = roof right
-		inc			hl
-		ld			a, [hl]			; A = top
-		inc			hl
+		call		q_cols
+	ct_loop:
+		ld			a, b
+		push		bc
+		call		col_top
 		ld			[WK_Q_SEGTOP], a
-		push		hl
-		call		player_overlaps_x16
-		pop			hl
-		jr			nc, ct_bloop
 		call		ct_consider
-		jr			ct_bloop
+		pop			bc
+		ld			a, b
+		cp			a, c
+		jr			z, ct_done
+		inc			b
+		jr			ct_loop
 	ct_done:
 		ld			a, [WK_Q_TOP]
 		cp			a, 0xFF
@@ -3329,106 +3853,13 @@ crossed_top::
 		endscope
 
 ; -----------------------------------------------------------------------------
-;	Clamp a right-move candidate at building BODY sides (M3.1).
-;	Only called when both the current and candidate world X are
-;	below 256, so byte arithmetic is exact.
-;	in/out) D = candidate X (byte)
-; -----------------------------------------------------------------------------
-		scope		sc_box_clamp_right
-box_clamp_right::
-		; At X >= 240 the player's right edge reaches 256 and the
-		; player is already right of every box (all body rights
-		; are <= 216): no approach or overlap is possible, so no
-		; clamp can apply. This early return is also the M3.1
-		; item-2 fix: without it, X + 16 wraps in 8 bits at
-		; X = 252 (268 -> 12), false-matching box A's left edge
-		; and freezing the player there ("invisible wall").
-		ld			a, [WK_PLAYER_X]
-		cp			a, 240
-		ret			nc
-		ld			hl, box_table
-	box_loop:
-		ld			a, [hl]
-		cp			a, 0xFF
-		ret			z
-		ld			b, a			; B = body left
-		inc			hl
-		inc			hl
-		inc			hl
-		inc			hl
-		ld			a, [hl]			; A = top
-		inc			hl
-		; feet below the roof top? (feet > top blocks)
-		ld			e, a
-		ld			a, [WK_PLAYER_Y]
-		add			a, 16
-		cp			a, e
-		jr			c, box_loop		; feet < top: passes over
-		jr			z, box_loop		; feet = top: standing on it
-		; approaching from the left side? (X + 16 <= left)
-		ld			a, [WK_PLAYER_X]
-		add			a, 16
-		cp			a, b
-		jr			z, check_reach
-		jr			nc, box_loop	; already overlapping: no clamp
-	check_reach:
-		; candidate reaches into the box? (candidate + 16 > left)
-		ld			a, d
-		add			a, 16
-		cp			a, b
-		jr			z, box_loop
-		jr			c, box_loop
-		; clamp: candidate = left - 16
-		ld			a, b
-		sub			a, 16
-		ld			d, a
-		jr			box_loop
-		endscope
-
-; -----------------------------------------------------------------------------
-;	Clamp a left-move candidate at building BODY sides (M3.1).
-;	in/out) D = candidate X (byte)
-; -----------------------------------------------------------------------------
-		scope		sc_box_clamp_left
-box_clamp_left::
-		ld			hl, box_table
-	box_loop:
-		ld			a, [hl]
-		cp			a, 0xFF
-		ret			z
-		inc			hl				; skip body left
-		ld			a, [hl]			; A = body right
-		ld			c, a			; C = body right
-		inc			hl
-		inc			hl
-		inc			hl
-		ld			a, [hl]			; A = top
-		inc			hl
-		ld			e, a
-		ld			a, [WK_PLAYER_Y]
-		add			a, 16
-		cp			a, e
-		jr			c, box_loop
-		jr			z, box_loop
-		; approaching from the right side? (X >= right)
-		ld			a, [WK_PLAYER_X]
-		cp			a, c
-		jr			c, box_loop		; X < right: overlapping, no clamp
-		; candidate enters the box? (candidate < right)
-		ld			a, d
-		cp			a, c
-		jr			nc, box_loop
-		; clamp: candidate = right
-		ld			d, c
-		jr			box_loop
-		endscope
-
-; -----------------------------------------------------------------------------
 ;	Try to move right by PLAYER_SPEED in world coordinates,
-;	stopping at the area end, at building sides (town) and at
-;	terrain steps that are too high to walk up. At the east
-;	edge of areas 0-2 the move instead requests an area exit
-;	(WK_EXIT = 1; update_player performs the switch).
+;	stopping at the area end and at terrain steps that are
+;	too high to walk up. At the east edge of areas 0-2 the
+;	move instead requests an area exit (WK_EXIT = 1;
+;	update_player performs the switch). The tower's east
+;	edge is a wall (VER 1.2: area 4 is door-only), and so
+;	is the final area's.
 ; -----------------------------------------------------------------------------
 		scope		sc_try_move_right
 try_move_right::
@@ -3439,8 +3870,8 @@ try_move_right::
 		jr			c, tmr_move		; below the east edge: move
 		; at the east edge: exit east if a next area exists
 		ld			a, [WK_AREA]
-		cp			a, AREA_COUNT - 1
-		ret			nc				; last area: the edge is a wall
+		cp			a, 3
+		ret			nc				; tower / final area: the edge is a wall
 		ld			a, 1
 		ld			[WK_EXIT], a
 		ret
@@ -3459,22 +3890,6 @@ try_move_right::
 		ld			hl, [WK_WMAX_X]
 	cand_ok:
 		ld			[WK_CAND], hl
-		; building clamp, town area only, fully inside X < 256
-		ld			a, [WK_AREA]
-		or			a, a
-		jr			nz, terrain_check
-		ld			a, [WK_PLAYER_XH]
-		or			a, a
-		jr			nz, terrain_check
-		ld			a, [WK_CAND + 1]
-		or			a, a
-		jr			nz, terrain_check
-		ld			a, [WK_CAND]
-		ld			d, a
-		call		box_clamp_right
-		ld			a, d
-		ld			[WK_CAND], a
-	terrain_check:
 		; terrain step clamp, only while grounded
 		ld			a, [WK_ON_GROUND]
 		or			a, a
@@ -3490,24 +3905,24 @@ try_move_right::
 		jr			c, store_x		; top below feet: downhill, fine
 		cp			a, STEP_SNAP + 1
 		jr			c, store_x		; walkable step (snapped up later)
-		; too high: clamp at the segment boundary
+		; too high: clamp at the column boundary
 		ld			hl, [WK_Q_SEGSTART]
 		ld			de, 16
 		or			a, a
 		sbc			hl, de
 		ld			[WK_CAND], hl
 	store_x:
-		; M8: while the boss fight runs, the arena is sealed
+		; while the boss fight runs, the arena is sealed
 		ld			a, [WK_BOSS_ACT]
 		cp			a, 1
 		jr			nz, sx_store
 		ld			hl, [WK_CAND]
-		ld			de, ARENA_MAX_X
+		ld			de, [WK_ARENA_MAX]
 		or			a, a
 		sbc			hl, de
 		jr			c, sx_store		; candidate below the seal: fine
 		jr			z, sx_store
-		ld			hl, ARENA_MAX_X
+		ld			hl, [WK_ARENA_MAX]
 		ld			[WK_CAND], hl
 	sx_store:
 		ld			hl, [WK_CAND]
@@ -3538,22 +3953,6 @@ try_move_left::
 		dec			hl
 		dec			hl
 		ld			[WK_CAND], hl
-		; building clamp, town area only, fully inside X < 256
-		ld			a, [WK_AREA]
-		or			a, a
-		jr			nz, terrain_check
-		ld			a, [WK_PLAYER_XH]
-		or			a, a
-		jr			nz, terrain_check
-		ld			a, [WK_CAND + 1]
-		or			a, a
-		jr			nz, terrain_check
-		ld			a, [WK_CAND]
-		ld			d, a
-		call		box_clamp_left
-		ld			a, d
-		ld			[WK_CAND], a
-	terrain_check:
 		ld			a, [WK_ON_GROUND]
 		or			a, a
 		jr			z, store_x
@@ -3566,20 +3965,20 @@ try_move_left::
 		jr			c, store_x
 		cp			a, STEP_SNAP + 1
 		jr			c, store_x
-		; too high: clamp at the segment end
+		; too high: clamp at the column end
 		ld			hl, [WK_Q_SEGEND]
 		ld			[WK_CAND], hl
 	store_x:
-		; M8: while the boss fight runs, the arena is sealed
+		; while the boss fight runs, the arena is sealed
 		ld			a, [WK_BOSS_ACT]
 		cp			a, 1
 		jr			nz, sx_store
 		ld			hl, [WK_CAND]
-		ld			de, ARENA_MIN_X
+		ld			de, [WK_ARENA_MIN]
 		or			a, a
 		sbc			hl, de
 		jr			nc, sx_store	; candidate at/above the seal: fine
-		ld			hl, ARENA_MIN_X
+		ld			hl, [WK_ARENA_MIN]
 		ld			[WK_CAND], hl
 	sx_store:
 		ld			hl, [WK_CAND]
@@ -3588,7 +3987,7 @@ try_move_left::
 		endscope
 
 ; -----------------------------------------------------------------------------
-;	Support test: is the player standing on terrain or on a roof?
+;	Support test: is the player standing on terrain?
 ;	out) A = 1 if supported, 0 if not
 ; -----------------------------------------------------------------------------
 		scope		sc_check_support
@@ -3599,39 +3998,7 @@ check_support::
 		add			a, 16
 		ld			[WK_Q_FEET], a
 		call		range_top_eq
-		jr			nc, check_boxes
-		ld			a, 1
-		ret
-	check_boxes:
-		ld			a, [WK_AREA]	; roofs exist in the town only (M7)
-		or			a, a
-		jr			nz, not_supported
-		ld			a, [WK_PLAYER_XH]
-		or			a, a
-		jr			nz, not_supported
-		ld			hl, box_table
-	box_loop:
-		ld			a, [hl]
-		cp			a, 0xFF
-		jr			z, not_supported
-		inc			hl				; skip body left
-		inc			hl				; skip body right
-		ld			a, [hl]
-		ld			b, a			; B = roof left
-		inc			hl
-		ld			a, [hl]
-		ld			c, a			; C = roof right
-		inc			hl
-		ld			a, [hl]			; A = top
-		inc			hl
-		ld			d, a			; D = top
-		ld			a, [WK_Q_FEET]
-		cp			a, d
-		jr			nz, box_loop
-		push		hl
-		call		player_overlaps_x16
-		pop			hl
-		jr			nc, box_loop
+		jr			nc, not_supported
 		ld			a, 1
 		ret
 	not_supported:
@@ -3940,6 +4307,8 @@ update_player::
 		scope		sc_do_transition
 do_transition::
 		ld			a, [WK_EXIT]
+		cp			a, 3
+		jr			z, dt_door		; VER 1.2: through the black door
 		cp			a, 1
 		jr			z, dt_east
 		ld			a, [WK_AREA]
@@ -3955,6 +4324,14 @@ do_transition::
 		inc			a
 		call		load_area
 		ld			hl, 0
+		ld			[WK_PLAYER_X], hl
+		xor			a, a
+		ld			[WK_FACING], a
+		jr			dt_common
+	dt_door:
+		ld			a, 4
+		call		load_area
+		ld			hl, 8
 		ld			[WK_PLAYER_X], hl
 		xor			a, a
 		ld			[WK_FACING], a
@@ -4086,7 +4463,26 @@ update_sprite::
 		jr			z, pl_flags
 		ld			b, 0x10			; RVX: face left
 	pl_flags:
+		; VER 1.2: walk animation. Grounded, not swinging and
+		; a direction held: the frame follows the world X
+		; (one frame per 4 dots), so the legs move with the
+		; ground. Otherwise the standing pattern PX0.
 		ld			e, 0x00			; pattern PX0
+		ld			a, [WK_ATK_T]
+		or			a, a
+		jr			nz, pl_pat_done
+		ld			a, [WK_ON_GROUND]
+		or			a, a
+		jr			z, pl_pat_done
+		ld			a, [WK_KEYS]
+		and			a, 0x90			; RIGHT (bit7) or LEFT (bit4)
+		jr			z, pl_pat_done
+		ld			a, [WK_PLAYER_X]
+		and			a, 0x04
+		ld			e, WALK_TILE_A
+		jr			z, pl_pat_done
+		ld			e, WALK_TILE_B
+	pl_pat_done:
 		; M6: while the game-over window is open the player
 		; has fallen: hide the plane (the inn window keeps
 		; the player visible).
@@ -4172,7 +4568,7 @@ update_sprite::
 		jr			nz, es_normal
 		ld			a, [WK_AREA]
 		or			a, a
-		jr			z, es_shop
+		jp			z, es_shop
 	es_normal:
 		ld			a, [ix + 14]
 		or			a, a
@@ -4200,7 +4596,7 @@ update_sprite::
 		jr			z, es_flash_ok
 		ld			a, [WK_FRAME]
 		and			a, 0x02
-		jr			nz, es_hide
+		jp			nz, es_hide
 	es_flash_ok:
 		; type -> tile (PX), via a scratch byte (C/D below
 		; carry the sprite X and must not be clobbered)
@@ -4223,6 +4619,35 @@ update_sprite::
 		jr			z, es_flags
 		ld			b, 0x10			; RVX: facing left
 	es_flags:
+		; VER 1.2: second frames. The moco bobs and the
+		; dashhorn's legs move with their world X (one frame
+		; per 4 dots); the flappy's wings follow its sine
+		; phase (a flap every 8 phase steps).
+		ld			a, [ix + 3]
+		or			a, a
+		jr			z, es_anim_ground	; moco
+		cp			a, 2
+		jr			z, es_anim_ground	; dashhorn
+		cp			a, 1
+		jr			nz, es_anim_done
+		ld			a, [ix + 10]	; flappy phase
+		and			a, 0x08
+		jr			z, es_anim_done
+		ld			a, FLAPPY_TILE_B
+		ld			[WK_T1], a
+		jr			es_anim_done
+	es_anim_ground:
+		ld			a, [ix + 0]		; world X low byte
+		and			a, 0x04
+		jr			z, es_anim_done
+		ld			a, [ix + 3]
+		or			a, a
+		ld			a, MOCO_TILE_B
+		jr			z, es_anim_set
+		ld			a, DASH_TILE_B
+	es_anim_set:
+		ld			[WK_T1], a
+	es_anim_done:
 		ld			a, [WK_T1]
 		ld			e, a			; pattern PX (per type)
 		ld			a, [ix + 2]		; attribute Y (record field)
@@ -4424,8 +4849,9 @@ update_sprite::
 		or			a, a
 		sbc			hl, de
 		ld			b, 0x00
-		ld			e, WAVE_TILE
-		ld			a, WAVE_Y
+		ld			a, [WK_WAVEA_T]
+		ld			e, a
+		ld			a, [WK_WAVEA_Y]
 		call		sb_emit
 		jr			sb_wave_b
 	sb_wa_hide:
@@ -4449,8 +4875,9 @@ update_sprite::
 		or			a, a
 		sbc			hl, de
 		ld			b, 0x00
-		ld			e, WAVE_TILE
-		ld			a, WAVE_Y
+		ld			a, [WK_WAVEB_T]
+		ld			e, a
+		ld			a, [WK_WAVEB_Y]
 		call		sb_emit
 		jr			sb_done
 	sb_wb_hide:
@@ -4652,6 +5079,7 @@ update_sprite::
 
 		; --- copy the buffer to the attribute table ---
 		ld			hl, VRAM_SAT3
+		ld			a, SAT3_HI
 		call		vram_write_addr
 		ld			hl, WK_SATBUF
 		ld			bc, (216 << 8) | IO_VDP_PORT0
@@ -4660,26 +5088,10 @@ update_sprite::
 		endscope
 
 ; -----------------------------------------------------------------------------
-;	Palette data: per color, byte0 = 0RRR0BBB, byte1 = 00000GGG.
-; -----------------------------------------------------------------------------
-palette_data::
-		defb		0x00, 0x00		; 0 transparent
-		defb		0x00, 0x00		; 1 black
-		defb		0x51, 0x02		; 2 soil      (5,2,1)
-		defb		0x22, 0x05		; 3 grass     (2,5,2)
-		defb		0x37, 0x05		; 4 sky low   (3,5,7)
-		defb		0x16, 0x03		; 5 sky high  (1,3,6)
-		defb		0x77, 0x07		; 6 white
-		defb		0x72, 0x05		; 7 roof      (7,5,2)
-		defb		0x61, 0x03		; 8 wall dark (6,3,1)
-		defb		0x74, 0x06		; 9 wall      (7,6,4)
-		defb		0x72, 0x02		; 10 accent   (7,2,2)
-		defb		0x25, 0x02		; 11 clothes  (2,2,5)
-		defb		0x75, 0x06		; 12 skin     (7,6,5)
-		defb		0x44, 0x04		; 13 gray
-		defb		0x72, 0x07		; 14 sun/window (7,7,2)
-		defb		0x55, 0x05		; 15 light gray
-
+;	The palette lives in bank 2 (pal_data, gen_tiles.py): under
+;	EPAL=1, entries 0-15 keep the VER 1.1 sprite colours above
+;	(same RGB values, widened to 5 bits), entries 16-255 are
+;	the background zones. init_screen uploads all 256 entries.
 ; -----------------------------------------------------------------------------
 ;	Player tile for sprite mode 3, 16x16 dots x 4 bits (original
 ;	character: red hat with a yellow emblem, face, blue clothes,
@@ -4804,6 +5216,12 @@ dash_tile::
 ;	belt, red eyes and a red-gem scepter. Generated from a
 ;	character map (hidden_files/m8_verify/gen_boss.py).
 ;	Original.
+; -----------------------------------------------------------------------------
+;	VER 1.2 sprite tiles (NULGARDE, the walk / second frames,
+;	the abyss bolt) live in ROM bank 3 (sprdata.asm) -- page 1
+;	is full. stage_tile in the init section uploads them.
+; -----------------------------------------------------------------------------
+
 ; -----------------------------------------------------------------------------
 boss_tl_tile::
 		defb		0x00, 0x00, 0x00, 0x00, 0x00, 0x0E, 0x00, 0x0E
@@ -5456,15 +5874,14 @@ umi_shut::
 		endscope
 
 ; -----------------------------------------------------------------------------
-;	Byte-aligned ring position of the window's left edge.
-;	out) DE = (camera mod 512) with the low bit cleared
+;	Ring position of the window's left edge. SCREEN 8 is one
+;	byte per dot, so no byte alignment is needed any more.
+;	out) DE = camera mod 512
 ; -----------------------------------------------------------------------------
 		scope		sc_msg_ring_start
 msg_ring_start::
 		ld			hl, [WK_CAMX]
-		ld			a, l
-		and			a, 0xFE
-		ld			e, a
+		ld			e, l
 		ld			a, h
 		and			a, 0x01
 		ld			d, a
@@ -5472,9 +5889,11 @@ msg_ring_start::
 		endscope
 
 ; -----------------------------------------------------------------------------
-;	VRAM address of a byte in the scroll ring.
-;	in)  HL = ring dot position (0-511, even), A = Y (0-211)
-;	out) HL = VRAM address (page 0 base 0x0000, page 1 base 0x8000)
+;	VRAM address of a byte in the scroll ring (SCREEN 8:
+;	address = page * 0x10000 + Y * 256 + dot-in-page).
+;	in)  HL = ring dot position (0-511), A = Y (0-211)
+;	out) HL = address bits 15-0, D = page (bits 17-16 for
+;	     vram_write_addr)
 ; -----------------------------------------------------------------------------
 		scope		sc_msg_row_addr
 msg_row_addr::
@@ -5482,29 +5901,17 @@ msg_row_addr::
 		ld			a, h
 		and			a, 0x01
 		ld			d, a			; D = page (0/1)
-		ld			a, l
-		srl			a				; byte offset inside the row
-		ld			c, a
-		ld			h, e
-		ld			l, 0
-		srl			h
-		rr			l				; HL = Y * 128
-		ld			a, l
-		add			a, c
-		ld			l, a			; HL += byte offset (cannot carry)
-		ld			a, d
-		or			a, a
-		ret			z
-		ld			a, h
-		add			a, 0x80			; page 1 base
-		ld			h, a
+		ld			a, l			; A = dot inside the page
+		ld			h, e			; HL = Y * 256 + dot
+		ld			l, a
 		ret
 		endscope
 
 ; -----------------------------------------------------------------------------
-;	Write a byte run into the scroll ring.
-;	in)  HL = source, B = byte count (1-129), DE = ring dot
-;	     position of the first byte (even, 0-511), A = Y.
+;	Write a byte run into the scroll ring (SCREEN 8: one byte
+;	per dot, so bytes and dots coincide).
+;	in)  HL = source, B = byte count (1-255), DE = ring dot
+;	     position of the first byte (0-511), A = Y.
 ;	The run is split at the 256-dot page boundary (the VRAM
 ;	address is not linear across the two ring pages).
 ; -----------------------------------------------------------------------------
@@ -5516,24 +5923,28 @@ msg_write_run::
 		ld			[WK_MSG_CNT], a
 		ld			[WK_MSG_RING], de
 	mwr_seg:
-		; bytes left in this page from the ring position
+		; bytes left in this page from the ring position:
+		; 256 - (position mod 256); position mod 256 = L, and
+		; when L = 0 the whole page (256) remains, which the
+		; 8-bit arithmetic below expresses as 0 = "no split
+		; needed" because the count can never exceed 255.
 		ld			hl, [WK_MSG_RING]
 		ld			a, l
-		srl			a				; (position in page) / 2
-		ld			c, a
-		ld			a, 128
-		sub			a, c			; A = bytes to the page end
+		neg							; A = (256 - L) mod 256
 		ld			b, a
 		ld			a, [WK_MSG_CNT]
 		cp			a, b
 		jr			c, mwr_len		; count < to-end: segment = count
-		jr			z, mwr_len		; equal: segment = count
-		ld			a, b			; segment = to-end
+		ld			a, b			; segment = to-end (or count if B=0)
+		or			a, a
+		jr			nz, mwr_len
+		ld			a, [WK_MSG_CNT]
 	mwr_len:
 		ld			[WK_MSG_SEG], a
 		ld			hl, [WK_MSG_RING]
 		ld			a, [WK_MSG_Y]
-		call		msg_row_addr
+		call		msg_row_addr	; HL = low address, D = page
+		ld			a, d
 		call		vram_write_addr
 		ld			hl, [WK_MSG_SRC]
 		ld			a, [WK_MSG_SEG]
@@ -5541,11 +5952,10 @@ msg_write_run::
 		ld			c, IO_VDP_PORT0
 		otir
 		ld			[WK_MSG_SRC], hl
-		; ring position += segment * 2 (mod 512)
+		; ring position += segment (mod 512)
 		ld			a, [WK_MSG_SEG]
 		ld			l, a
 		ld			h, 0
-		add			hl, hl
 		ld			de, [WK_MSG_RING]
 		add			hl, de
 		ld			a, h
@@ -5565,61 +5975,64 @@ msg_write_run::
 		endscope
 
 ; -----------------------------------------------------------------------------
-;	Fill one message-window row with a constant byte.
-;	in)  A = Y, C = fill byte. The row covers the whole window
-;	width [camera, camera + 256); when the camera is odd, the
-;	byte-aligned run also touches the dot just left of the
-;	window and the dot just right of it. Both are outside the
-;	display, and msg_restore redraws the affected chunks, so
-;	no world content is lost.
+;	Fill one message-window row with a constant byte (a
+;	palette index in SCREEN 8).
+;	in)  A = Y, C = fill byte. The row covers exactly the
+;	window width [camera, camera + 256): one byte per dot,
+;	so 256 bytes, split at the page boundary by
+;	msg_write_run (255 + 1 at worst alignment).
 ; -----------------------------------------------------------------------------
 		scope		sc_msg_fill_row
 msg_fill_row::
 		ld			[WK_MSG_Y], a
 		ld			hl, WK_MSGBUF
-		ld			b, 129
+		ld			b, 0			; 256 bytes
 	mfr_fill:
 		ld			[hl], c
 		inc			hl
 		djnz		mfr_fill
-		call		msg_ring_start	; DE = ring start (byte aligned)
-		ld			a, [WK_CAMX]
-		and			a, 0x01			; camera parity
-		add			a, 128
-		ld			b, a			; count = 128 + parity
+		call		msg_ring_start	; DE = ring start
+		ld			b, 255			; first write: 255 bytes
 		ld			hl, WK_MSGBUF
+		ld			a, [WK_MSG_Y]
+		call		msg_write_run
+		; second write: the last byte, at ring start + 255
+		ld			hl, [WK_CAMX]
+		ld			de, 255
+		add			hl, de
+		ld			a, h
+		and			a, 0x01
+		ld			h, a
+		ex			de, hl			; DE = ring position of byte 255
+		ld			hl, WK_MSGBUF + 255
+		ld			b, 1
 		ld			a, [WK_MSG_Y]
 		jp			msg_write_run
 		endscope
 
 ; -----------------------------------------------------------------------------
-;	Build one text row into WK_MSGBUF (109 bytes).
+;	Build one text row into WK_MSGBUF (232 bytes = 29 chars).
 ;	in)  D = glyph row (0-7). The buffer covers the ring dots
-;	TB..TB+217, where TB is the byte-aligned ring position of
-;	the first text dot; glyph dots are color 6 on color 1.
+;	TB..TB+231, where TB is the ring position of the first
+;	text dot; glyph dots are palette 114 (text white) on
+;	palette 112 (the window body), one byte per dot.
 ; -----------------------------------------------------------------------------
 		scope		sc_msg_build_text_row
 msg_build_text_row::
 		ld			a, d
 		ld			[WK_MSG_ROW], a
 		ld			hl, WK_MSGBUF
-		ld			b, 109
-		ld			a, 0x11
+		ld			b, 232
+		ld			a, 112			; window body index
 	mb_fill:
 		ld			[hl], a
 		inc			hl
 		djnz		mb_fill
-		; base offset = (camera + MSG_TXT_X) bit 0
-		ld			hl, [WK_CAMX]
-		ld			de, MSG_TXT_X
-		add			hl, de
-		ld			a, l
-		and			a, 0x01
-		ld			[WK_MSG_OFF], a
 		ld			hl, [WK_MSG_TEXT]	; M6: text chosen by the opener
 		ld			[WK_MSG_TPTR], hl
 		xor			a, a
 		ld			[WK_MSG_CI], a
+		ld			[WK_MSG_POS], a	; dot position = char * 8 + dot
 	mb_char:
 		ld			hl, [WK_MSG_TPTR]
 		ld			a, [hl]
@@ -5641,43 +6054,19 @@ msg_build_text_row::
 		add			hl, de			; HL = the glyph row byte
 		ld			a, [hl]
 		ld			[WK_MSG_GLYPH], a
-		; dot position of this character's left edge
-		ld			a, [WK_MSG_CI]
-		add			a, a
-		add			a, a
-		add			a, a			; * 8
-		ld			b, a
-		ld			a, [WK_MSG_OFF]
-		add			a, b
-		ld			[WK_MSG_POS], a
 		ld			a, [WK_MSG_GLYPH]
 		ld			c, a			; C = glyph bits, consumed from bit7
 		ld			b, 8
 	mb_dot:
 		rl			c				; next dot into carry
 		jr			nc, mb_next
-		push		bc
 		ld			a, [WK_MSG_POS]
-		ld			c, a			; C bit0 = nibble select
-		srl			a				; byte index = position / 2
 		ld			e, a
 		ld			d, 0
 		ld			hl, WK_MSGBUF
 		add			hl, de
-		bit			0, c
-		jr			nz, mb_low
-		ld			a, [hl]
-		and			a, 0x0F
-		or			a, 0x60			; high nibble = color 6
+		ld			a, 114			; text index
 		ld			[hl], a
-		jr			mb_plotted
-	mb_low:
-		ld			a, [hl]
-		and			a, 0xF0
-		or			a, 0x06			; low nibble = color 6
-		ld			[hl], a
-	mb_plotted:
-		pop			bc
 	mb_next:
 		ld			a, [WK_MSG_POS]
 		inc			a
@@ -5699,45 +6088,31 @@ msg_build_text_row::
 ; -----------------------------------------------------------------------------
 		scope		sc_msg_draw
 msg_draw::
-		; window body: color 1 on all rows
+		; window body: palette 112 on all rows
 		ld			b, MSG_BOX_H
 		ld			d, MSG_BOX_Y
 	md_rows:
 		push		bc
 		push		de
 		ld			a, d
-		ld			c, 0x11
+		ld			c, 112
 		call		msg_fill_row
 		pop			de
 		pop			bc
 		inc			d
 		djnz		md_rows
-		; top and bottom border rows: color 6
+		; top and bottom border rows: palette 113
 		ld			a, MSG_BOX_Y
-		ld			c, 0x66
+		ld			c, 113
 		call		msg_fill_row
 		ld			a, MSG_BOX_Y + MSG_BOX_H - 1
-		ld			c, 0x66
+		ld			c, 113
 		call		msg_fill_row
-		; side border byte values depend on the camera parity:
-		; the white dot must land exactly on the window's first
-		; and last dot (the byte neighbour outside the window
-		; is redrawn by msg_restore later).
-		ld			hl, [WK_CAMX]
-		ld			a, l
-		and			a, 0x01
-		jr			nz, md_odd
-		ld			a, 0x61
+		; side borders: in SCREEN 8 a border dot is a byte of
+		; its own (palette 113), exactly on the window's first
+		; and last dot -- no parity cases.
+		ld			a, 113
 		ld			[WK_MSG_EBYTE], a
-		ld			a, 0x16
-		ld			[WK_MSG_EBYTE2], a
-		jr			md_edges
-	md_odd:
-		ld			a, 0x16
-		ld			[WK_MSG_EBYTE], a
-		ld			a, 0x61
-		ld			[WK_MSG_EBYTE2], a
-	md_edges:
 		ld			a, MSG_BOX_Y + 1
 		ld			[WK_MSG_ROW], a
 		ld			b, MSG_BOX_H - 2
@@ -5749,24 +6124,15 @@ msg_draw::
 		ld			b, 1
 		ld			a, [WK_MSG_ROW]
 		call		msg_write_run
-		; right edge byte: ring position of the run's last byte
-		call		msg_ring_start	; DE = ring start
-		push		de
+		; right edge byte: ring position camera + 255
 		ld			hl, [WK_CAMX]
-		ld			a, l
-		and			a, 0x01
-		add			a, 127			; byte count - 1
-		ld			l, a
-		ld			h, 0
-		add			hl, hl			; HL = dot offset of the last byte
-		pop			de
-		ex			de, hl
+		ld			de, 255
 		add			hl, de
 		ld			a, h
 		and			a, 0x01
 		ld			h, a
-		ex			de, hl			; DE = last byte ring position
-		ld			hl, WK_MSG_EBYTE2
+		ex			de, hl			; DE = last dot ring position
+		ld			hl, WK_MSG_EBYTE
 		ld			b, 1
 		ld			a, [WK_MSG_ROW]
 		call		msg_write_run
@@ -5787,14 +6153,12 @@ msg_draw::
 		ld			hl, [WK_CAMX]
 		ld			de, MSG_TXT_X
 		add			hl, de
-		ld			a, l
-		and			a, 0xFE
-		ld			e, a
 		ld			a, h
 		and			a, 0x01
-		ld			d, a			; DE = byte-aligned text ring start
+		ld			d, a
+		ld			e, l			; DE = text ring start (exact dot)
 		ld			hl, WK_MSGBUF
-		ld			b, 109
+		ld			b, 232
 		ld			a, [WK_MSG_TROW]
 		add			a, MSG_TXT_Y
 		call		msg_write_run
@@ -6866,14 +7230,14 @@ title_draw::
 		ld			hl, title_str
 		ld			a, 28			; y
 		ld			b, 40			; x
-		ld			c, 14			; color
-		ld			d, 0x55			; background byte (upper sky)
+		ld			c, 115			; color (title lettering)
+		ld			d, 17			; background index (upper sky)
 		call		tt_text2x
 		ld			hl, menu_new_str
 		ld			a, 118
 		ld			b, 96
-		ld			c, 6
-		ld			d, 0x11			; background byte (menu box)
+		ld			c, 114
+		ld			d, 124			; background index (menu box)
 		call		tt_text1x
 		ld			a, [WK_SAVE_OK]
 		or			a, a
@@ -6881,8 +7245,8 @@ title_draw::
 		ld			hl, menu_cont_str
 		ld			a, 134
 		ld			b, 96
-		ld			c, 6
-		ld			d, 0x11
+		ld			c, 114
+		ld			d, 124
 		call		tt_text1x
 	td_clear:
 		ld			a, [WK_SAVE_CLEAR]
@@ -6891,15 +7255,15 @@ title_draw::
 		ld			hl, clear_str
 		ld			a, 158
 		ld			b, 96
-		ld			c, 14
-		ld			d, 0x44			; background byte (lower sky)
+		ld			c, 47
+		ld			d, 19			; background index (lower sky)
 		call		tt_text1x
 	td_ver:
 		ld			hl, ver_str
 		ld			a, 196			; y (over the soil strip)
 		ld			b, 192			; x
-		ld			c, 14			; color
-		ld			d, 0x22			; background byte (soil)
+		ld			c, 63			; color (brass on soil)
+		ld			d, 36			; background index (soil)
 		call		tt_text1x
 		ret
 		endscope
@@ -6926,8 +7290,9 @@ tt_text2x::
 ;	Draw one string with the message font (msg_font), in
 ;	normal size (tt_text1x) or double size (tt_text2x).
 ;	In) HL = string, A = y of the top glyph row, B = x dot,
-;	    C = color nibble, D = background byte (both nibbles).
-;	Only the string's own byte range is uploaded, over the
+;	    C = text palette index, D = background palette index.
+;	SCREEN 8 is one byte per dot, so the uploaded range is
+;	the string's dot range [x, x + chars*8*scale) on the
 ;	flat VRAM page 0 (the title uses no scrolling).
 ; -----------------------------------------------------------------------------
 		scope		sc_tt_text
@@ -6940,7 +7305,7 @@ tt_text::
 		ld			[WK_TXT_COL], a
 		ld			a, d
 		ld			[WK_TXT_BG], a
-		; byte range: from x/2 to (x + chars*8*scale)/2
+		; dot range: first byte = x, count = chars * 8 * scale
 		ld			hl, [WK_MSG_SRC]
 		ld			b, 0
 	tt_count:
@@ -6961,17 +7326,10 @@ tt_text::
 		jr			nz, tt_cnt1
 		sla			b
 	tt_cnt1:
+		ld			a, b
+		ld			[WK_MSG_CNT], a	; byte count (= dot count)
 		ld			a, [WK_MSG_OFF]
-		add			a, b
-		srl			a				; end byte (exclusive)
-		ld			c, a
-		ld			a, [WK_MSG_OFF]
-		srl			a
-		ld			[WK_MSG_SEG], a	; first byte
-		ld			b, a
-		ld			a, c
-		sub			a, b
-		ld			[WK_MSG_CNT], a	; byte count
+		ld			[WK_MSG_SEG], a	; first byte (= x dot)
 		xor			a, a
 		ld			[WK_MSG_TROW], a
 	tt_row:
@@ -7009,8 +7367,9 @@ tt_text::
 
 ; -----------------------------------------------------------------------------
 ;	Build one glyph row of the title string into WK_MSGBUF
-;	(background byte everywhere, color nibbles where the
+;	(background index everywhere, text index where the
 ;	glyphs have pixels; doubled horizontally at scale 2).
+;	The buffer is indexed by absolute dot position.
 ;	In) D = glyph row (0-7).
 ; -----------------------------------------------------------------------------
 		scope		sc_tt_build_row
@@ -7018,7 +7377,7 @@ tt_build_row::
 		ld			a, d
 		ld			[WK_MSG_ROW], a
 		ld			hl, WK_MSGBUF
-		ld			b, 128
+		ld			b, 0			; 256 bytes
 		ld			a, [WK_TXT_BG]
 	tb_fill:
 		ld			[hl], a
@@ -7098,36 +7457,17 @@ tt_build_row::
 		endscope
 
 ; -----------------------------------------------------------------------------
-;	Plot one dot of WK_TXT_COL at dot WK_MSG_POS in WK_MSGBUF.
+;	Plot one dot of WK_TXT_COL at dot WK_MSG_POS in WK_MSGBUF
+;	(SCREEN 8: the dot is a byte of its own).
 ; -----------------------------------------------------------------------------
 		scope		sc_tt_plot
 tt_plot::
 		ld			a, [WK_MSG_POS]
-		ld			c, a
-		srl			a
 		ld			e, a
 		ld			d, 0
 		ld			hl, WK_MSGBUF
 		add			hl, de
-		bit			0, c
-		jr			nz, tp_low
 		ld			a, [WK_TXT_COL]
-		add			a, a
-		add			a, a
-		add			a, a
-		add			a, a			; color << 4
-		ld			c, a
-		ld			a, [hl]
-		and			a, 0x0F
-		or			a, c
-		ld			[hl], a
-		ret
-	tp_low:
-		ld			a, [hl]
-		and			a, 0xF0
-		ld			c, a
-		ld			a, [WK_TXT_COL]
-		or			a, c
 		ld			[hl], a
 		ret
 		endscope
@@ -7140,13 +7480,12 @@ tt_plot::
 		scope		sc_tt_write_run
 tt_write_run::
 		ld			l, 0
-		ld			h, a
-		srl			h
-		rr			l				; HL = line * 128
+		ld			h, a			; HL = line * 256 (SCREEN 8)
 		ld			a, [WK_MSG_SEG]
 		ld			e, a
 		ld			d, 0
 		add			hl, de
+		xor			a, a			; page 0 (bits 17-16 = 0)
 		call		vram_write_addr
 		ld			hl, WK_MSGBUF
 		ld			a, [WK_MSG_SEG]
@@ -7309,6 +7648,7 @@ title_sprites::
 		call		ts_emit
 		; upload the table
 		ld			hl, VRAM_SAT3
+		ld			a, SAT3_HI
 		call		vram_write_addr
 		ld			hl, WK_SATBUF
 		ld			bc, (128 << 8) | IO_VDP_PORT0
@@ -7352,44 +7692,44 @@ ending_draw::
 		ld			hl, end_str_title
 		ld			a, 34
 		ld			b, 72
-		ld			c, 14
-		ld			d, 0x55			; background: high dawn band
+		ld			c, 122
+		ld			d, 119			; background: high dawn band
 		call		tt_text2x
 		ld			hl, end_str_1
 		ld			a, 84
 		ld			b, 20
-		ld			c, 6
-		ld			d, 0x44			; background: low dawn band
+		ld			c, 114
+		ld			d, 120			; background: low dawn band
 		call		tt_text1x
 		ld			hl, end_str_2
 		ld			a, 100
 		ld			b, 28
-		ld			c, 6
-		ld			d, 0x44
+		ld			c, 114
+		ld			d, 120
 		call		tt_text1x
 		ld			hl, end_str_3
 		ld			a, 116
 		ld			b, 20
-		ld			c, 6
-		ld			d, 0x44
+		ld			c, 114
+		ld			d, 120
 		call		tt_text1x
 		ld			hl, end_str_4
 		ld			a, 132
 		ld			b, 28
-		ld			c, 6
-		ld			d, 0x88			; background: harbour band
+		ld			c, 114
+		ld			d, 121			; background: harbour band
 		call		tt_text1x
 		ld			hl, end_str_5
 		ld			a, 148
 		ld			b, 20
-		ld			c, 6
-		ld			d, 0x88
+		ld			c, 114
+		ld			d, 121
 		call		tt_text1x
 		ld			hl, end_str_press
 		ld			a, 176
 		ld			b, 84
-		ld			c, 14
-		ld			d, 0x11			; background: the quay
+		ld			c, 122
+		ld			d, 112			; background: the quay
 		call		tt_text1x
 		ret
 		endscope
@@ -7516,6 +7856,7 @@ ending_sprites::
 		call		es_emit
 		; upload the table (4 planes = 32 bytes)
 		ld			hl, VRAM_SAT3
+		ld			a, SAT3_HI
 		call		vram_write_addr
 		ld			hl, WK_SATBUF
 		ld			bc, (32 << 8) | IO_VDP_PORT0
@@ -7535,7 +7876,7 @@ ending_sprites::
 end_str_title::
 		defb		"THE END", 0
 end_str_1::
-		defb		"VALG THE SHADOW EATER FELL.", 0
+		defb		"THE ABYSS KING HAS FALLEN.", 0
 end_str_2::
 		defb		"RIO BROUGHT THE ASTRA ORB", 0
 end_str_3::
@@ -7554,37 +7895,37 @@ end_str_press::
 ending_rects::
 		defb		0
 		defw		0, 0, 256, 64
-		defb		0x55, 0, 0xC0		; dawn sky, high band
+		defb		119, 0, 0xC0		; dawn sky, high band
 		defb		0
 		defw		0, 64, 256, 64
-		defb		0x44, 0, 0xC0		; dawn sky, low band
+		defb		120, 0, 0xC0		; dawn sky, low band
 		defb		0
 		defw		0, 128, 256, 40
-		defb		0x88, 0, 0xC0		; the brightening harbour
+		defb		121, 0, 0xC0		; the brightening harbour
 		defb		0
 		defw		0, 168, 256, 44
-		defb		0x11, 0, 0xC0		; the dark quay
+		defb		112, 0, 0xC0		; the dark quay
 		defb		0
 		defw		196, 18, 28, 28
-		defb		0xEE, 0, 0xC0		; the rising sun
+		defb		122, 0, 0xC0		; the rising sun
 		defb		0
 		defw		1, 62, 20, 10
-		defb		0x11, 0, 0xC0		; tower silhouette, battlements
+		defb		123, 0, 0xC0		; tower silhouette, battlements
 		defb		0
 		defw		4, 72, 14, 96
-		defb		0x11, 0, 0xC0		; tower silhouette
+		defb		123, 0, 0xC0		; tower silhouette
 		defb		0
 		defw		24, 184, 6, 8
-		defb		0xEE, 0, 0xC0		; a lit window
+		defb		58, 0, 0xC0		; a lit window
 		defb		0
 		defw		120, 192, 6, 8
-		defb		0xEE, 0, 0xC0		; another window
+		defb		58, 0, 0xC0		; another window
 		defb		0
 		defw		226, 184, 6, 8
-		defb		0xEE, 0, 0xC0		; another window
+		defb		58, 0, 0xC0		; another window
 		defb		0
 		defw		150, 198, 60, 4
-		defb		0x44, 0, 0xC0		; light on the water
+		defb		120, 0, 0xC0		; light on the water
 		defb		0xFF
 
 
@@ -7606,6 +7947,12 @@ msg_text_boss::
 		defb		"VALG: THE ORB IS MINE NOW!", 0
 msg_text_quiet::
 		defb		"THE TOWER IS QUIET NOW.", 0
+msg_text_door_open::
+		defb		"THE BLACK DOOR STANDS OPEN.", 0
+msg_text_final::
+		defb		"NULGARDE: GIVE ME THE ORB.", 0
+msg_text_quiet_final::
+		defb		"THE ABYSS IS SILENT NOW.", 0
 ; Shop lines (M9): one line per state, each with its price
 ; and the buy key (the window holds a single line). All use
 ; glyphs defined in msg_font and fit the 27-character window.
@@ -7632,7 +7979,7 @@ menu_cont_str::
 clear_str::
 		defb		"CLEARED!", 0
 ver_str::
-		defb		"VER 1.1", 0
+		defb		"VER 1.2", 0
 
 ; -----------------------------------------------------------------------------
 ;	Title backdrop rectangles: flag, DX, DY, NX, NY (words),
@@ -7641,58 +7988,58 @@ ver_str::
 title_rects::
 		defb		0
 		defw		0, 0, 256, 100
-		defb		0x55, 0, 0xC0		; upper sky
+		defb		17, 0, 0xC0		; upper sky
 		defb		0
 		defw		0, 100, 256, 68
-		defb		0x44, 0, 0xC0		; lower sky
+		defb		19, 0, 0xC0		; lower sky
 		defb		0
 		defw		204, 14, 24, 24
-		defb		0xEE, 0, 0xC0		; sun
+		defb		21, 0, 0xC0		; sun
 		defb		0
 		defw		28, 22, 32, 8
-		defb		0x66, 0, 0xC0		; cloud
+		defb		23, 0, 0xC0		; cloud
 		defb		0
 		defw		150, 40, 24, 8
-		defb		0x66, 0, 0xC0		; cloud
+		defb		23, 0, 0xC0		; cloud
 		defb		0
 		defw		24, 104, 48, 64
-		defb		0x99, 0, 0xC0		; house A body
+		defb		49, 0, 0xC0		; house A body
 		defb		0
 		defw		20, 96, 56, 10
-		defb		0x77, 0, 0xC0		; house A roof
+		defb		55, 0, 0xC0		; house A roof
 		defb		0
 		defw		36, 120, 8, 10
-		defb		0xEE, 0, 0xC0		; house A window
+		defb		58, 0, 0xC0		; house A window
 		defb		0
 		defw		52, 120, 8, 10
-		defb		0xEE, 0, 0xC0		; house A window
+		defb		58, 0, 0xC0		; house A window
 		defb		0
 		defw		41, 144, 10, 24
-		defb		0x88, 0, 0xC0		; house A door
+		defb		59, 0, 0xC0		; house A door
 		defb		0
 		defw		184, 96, 56, 72
-		defb		0x88, 0, 0xC0		; house C body
+		defb		52, 0, 0xC0		; house C body
 		defb		0
 		defw		180, 88, 64, 10
-		defb		0x77, 0, 0xC0		; house C roof
+		defb		55, 0, 0xC0		; house C roof
 		defb		0
 		defw		196, 112, 8, 10
-		defb		0xEE, 0, 0xC0		; house C window
+		defb		58, 0, 0xC0		; house C window
 		defb		0
 		defw		216, 112, 8, 10
-		defb		0xEE, 0, 0xC0		; house C window
+		defb		58, 0, 0xC0		; house C window
 		defb		0
 		defw		206, 136, 8, 10
-		defb		0xEE, 0, 0xC0		; house C window
+		defb		58, 0, 0xC0		; house C window
 		defb		0
 		defw		84, 110, 88, 40
-		defb		0x11, 0, 0xC0		; menu box
+		defb		124, 0, 0xC0		; menu box
 		defb		0
 		defw		0, 168, 256, 8
-		defb		0x33, 0, 0xC0		; grass strip
+		defb		33, 0, 0xC0		; grass strip
 		defb		0
 		defw		0, 176, 256, 36
-		defb		0x22, 0, 0xC0		; soil
+		defb		36, 0, 0xC0		; soil
 		defb		0xFF
 
 ; -----------------------------------------------------------------------------

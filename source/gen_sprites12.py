@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Author the VER 1.2 sprite tiles: NULGARDE (the final boss,
+32x32 from a character map), the player walk frames, the enemy
+second frames and the abyss bolt. Existing tiles are parsed
+out of main.asm so the B frames differ from the A frames only
+in the rows listed here. Emits asm_tile_block.inc and a PNG
+preview of NULGARDE."""
+import pathlib, re
+
+HERE = pathlib.Path(__file__).resolve().parent
+MAIN = (HERE / "main.asm").read_text()
+CH = {'.': 0, 'K': 1, 'D': 13, 'E': 14, 'F': 15, 'A': 10}
+
+def parse_tile(label):
+    m = re.search(rf"^{label}::\n((?:\t\tdefb\t\t[^\n]+\n){{16}})",
+                  MAIN, re.M)
+    assert m, label
+    data = []
+    for line in m.group(1).splitlines():
+        vals = re.findall(r"0x([0-9A-Fa-f]{2})", line.split(";")[0])
+        assert len(vals) == 8, (label, line)
+        data += [int(v, 16) for v in vals]
+    assert len(data) == 128
+    return data
+
+def with_rows(base, overrides):
+    data = list(base)
+    for row, bytes8 in overrides.items():
+        assert len(bytes8) == 8
+        data[row * 8:(row + 1) * 8] = bytes8
+    return data
+
+def emit(name, data, comment=""):
+    lines = ([f"; {comment}"] if comment else []) + [f"{name}::"]
+    for i in range(0, len(data), 8):
+        chunk = ", ".join(f"0x{b:02X}" for b in data[i:i + 8])
+        lines.append(f"\t\tdefb\t\t{chunk}")
+    return "\n".join(lines)
+
+# ----------------------------------------------------------------
+# NULGARDE, king of the abyss: black armour (K), gray trim
+# (D/F), gold horns (E), red plume and eyes (A). Facing right,
+# a huge dark sword on his right side.
+# ----------------------------------------------------------------
+NUL = [
+    "........EE......AA......EE......",
+    "........EE......AA......EE......",
+    ".........EE.....AA.....EE.......",
+    "..........DDDDDDDDDDDD...........",
+    "..........DFFFFFFFFD.............",
+    "..........DFKKKKKKFD.............",
+    "..........DFKAAKAKFD.............",
+    "..........DFKKKKKKFD.............",
+    "...........DDKKKDD...............",
+    "......DDDDDDDDDDDDDDDDDD.........",
+    ".....DFFDDDDDDDDDDDDDFFD...EE...",
+    ".....DKKDKKKKKKKKKKDKKD...EE....",
+    ".....DKKDKKAAKKAAKDKKD....DF....",
+    ".....DKKDKKKKKKKKKKDKKD...DF....",
+    "....DDKKDDKKKKKKKKDDKKD...DF....",
+    "....DKKKKDDKKKKKKDDKKKK...DF....",
+    "....DKKKKKDDDKEEDDDKKKKK...DF....",
+    "....DKKKKKKDDDDDDDKKKKKK...DF....",
+    "....DDKKKKKKKKKKKKKKKDD...DF....",
+    ".....DKKKKKKKKKKKKKKD.....DF....",
+    ".....DDDDDDDDDDDDDDDD.....DF....",
+    "......DKKKKDDDDDDKKK......DF....",
+    "......DKKK.DDDDDD.KKK.....DF....",
+    "......DKKK.DDDDDD.KKK.....DF....",
+    "......DKK..DDDDDD..KK.....DF....",
+    "......DKK..D....D..KK.....D.....",
+    "......DKK..D....D..KK...........",
+    "......DKK..D....D..KK...........",
+    "......DKK..D....D..KK...........",
+    "......DKK..D....D..KK...........",
+    ".....DDDD..D....D..DDDD.........",
+    ".....DDDD..D....D..DDDD.........",
+]
+NUL = [r.ljust(32, '.')[:32] for r in NUL]
+
+def quad_bytes(rows32):
+    out = {}
+    for name, (r0, c0) in {"tl": (0, 0), "tr": (0, 16),
+                           "bl": (16, 0), "br": (16, 16)}.items():
+        data = []
+        for r in rows32[r0:r0 + 16]:
+            seg = r[c0:c0 + 16]
+            for x in range(0, 16, 2):
+                data.append((CH[seg[x]] << 4) | CH[seg[x + 1]])
+        out[name] = data
+    return out
+
+def main():
+    player = parse_tile("player_tile")
+    moco = parse_tile("enemy_tile")
+    flappy = parse_tile("flappy_tile")
+    dash = parse_tile("dash_tile")
+
+    walk_a = with_rows(player, {
+        13: [0x00, 0xBB, 0xBB, 0x00, 0x00, 0xBB, 0xBB, 0x00],
+        14: [0x00, 0xBB, 0xBB, 0x00, 0x00, 0xBB, 0xBB, 0x00],
+        15: [0x08, 0x88, 0x88, 0x00, 0x00, 0x88, 0x88, 0x80],
+    })
+    walk_b = with_rows(player, {
+        11: [0x00, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xEE, 0xE0],
+        13: [0x00, 0x00, 0xBB, 0xBB, 0xBB, 0xBB, 0x00, 0x00],
+        14: [0x00, 0x00, 0xBB, 0xBB, 0xBB, 0xBB, 0x00, 0x00],
+        15: [0x00, 0x08, 0x88, 0x88, 0x08, 0x88, 0x80, 0x00],
+    })
+    # moco B: body rows 3-11 shifted down one row (a squash),
+    # the old bottom row drops, feet land apart.
+    mb = [0] * 128
+    for r in range(3, 12):
+        mb[(r + 1) * 8:(r + 2) * 8] = moco[r * 8:(r + 1) * 8]
+    mb[13 * 8:14 * 8] = [0x0A, 0xA0, 0x00, 0x00, 0x00, 0x00, 0xAA, 0xA0]
+    dash_b = with_rows(dash, {
+        11: [0x00, 0x08, 0x80, 0x88, 0x08, 0x80, 0x88, 0x00],
+        12: [0x00, 0x08, 0x80, 0x88, 0x08, 0x80, 0x88, 0x00],
+        13: [0x00, 0x08, 0x80, 0x88, 0x08, 0x80, 0x88, 0x00],
+    })
+    flappy_b = with_rows(flappy, {
+        7: [0x00, 0xBB, 0xBB, 0xBB, 0xBB, 0xB0, 0x00, 0x00],
+        8: [0xA0, 0xBB, 0xBB, 0xBB, 0xB0, 0x00, 0x00, 0x00],
+        9: [0xAA, 0x0B, 0xB0, 0x00, 0x00, 0x0B, 0xB0, 0x00],
+    })
+    bolt = [0] * 128
+    bolt_rows = {
+        5:  [0x00, 0x00, 0x00, 0x11, 0x11, 0x00, 0x00, 0x00],
+        6:  [0x00, 0x00, 0x01, 0xDD, 0x11, 0x10, 0x00, 0x00],
+        7:  [0x00, 0x00, 0x01, 0xDD, 0xAA, 0x11, 0x00, 0x00],
+        8:  [0x00, 0x00, 0x01, 0xDA, 0xAA, 0xA1, 0x00, 0x00],
+        9:  [0x00, 0x00, 0x00, 0x1A, 0xAA, 0x10, 0x00, 0x00],
+        10: [0x00, 0x00, 0x00, 0x11, 0x11, 0x00, 0x00, 0x00],
+    }
+    bolt = with_rows(bolt, bolt_rows)
+
+    quads = quad_bytes(NUL)
+    blocks = [
+        emit("nulgard_tl_tile", quads["tl"],
+             "VER 1.2: NULGARDE, the final boss (written over\n"
+             "; patterns 242-245 while the kind is 1). Original."),
+        emit("nulgard_tr_tile", quads["tr"]),
+        emit("nulgard_bl_tile", quads["bl"]),
+        emit("nulgard_br_tile", quads["br"]),
+        emit("player_walk_a_tile", walk_a,
+             "VER 1.2: player walk frame A (pattern 250)"),
+        emit("player_walk_b_tile", walk_b,
+             "VER 1.2: player walk frame B (pattern 251)"),
+        emit("moco_b_tile", mb,
+             "VER 1.2: moco frame B, squashed (pattern 252)"),
+        emit("dash_b_tile", dash_b,
+             "VER 1.2: dashhorn frame B (pattern 253)"),
+        emit("flappy_b_tile", flappy_b,
+             "VER 1.2: flappy frame B, wings down (pattern 254)"),
+        emit("tile_bolt", bolt,
+             "VER 1.2: the abyss bolt (pattern 255)"),
+    ]
+    out = "\n".join(blocks) + "\n"
+    (HERE / "asm_tile_block.inc").write_text(out)
+    print(f"asm_tile_block.inc: {len(out)} bytes")
+
+    try:
+        from PIL import Image
+        pal = {0: (40, 40, 80), 1: (8, 8, 8), 13: (128, 128, 128),
+               14: (224, 224, 64), 15: (176, 176, 176),
+               10: (224, 64, 64)}
+        img = Image.new("RGB", (32, 32), pal[0])
+        px = img.load()
+        for y, r in enumerate(NUL):
+            for x, ch in enumerate(r):
+                if ch != '.':
+                    px[x, y] = pal[CH[ch]]
+        img = img.resize((256, 256), Image.NEAREST)
+        _prev = HERE.parent / "hidden_files/ver12_verify/nulgard_preview.png"
+        _prev.parent.mkdir(parents=True, exist_ok=True)
+        img.save(_prev)
+        print("preview saved")
+    except ImportError:
+        print("PIL not available, no preview")
+
+if __name__ == "__main__":
+    main()

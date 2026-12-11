@@ -1,0 +1,362 @@
+#!/usr/bin/env python3
+"""Generate the ASTRA SWORD VER 1.2 tile maps.
+
+Maps are column-major: each column is 27 cells (rows 0..26 cover
+screen lines 0..215; the visible height is 212). One byte per
+cell = tile id (see gen_tiles.py). The script emits:
+
+  maps_a.bin    town + field maps (bank 6)
+  maps_b.bin    cave + tower + final maps (bank 7)
+  map_layout.inc
+                zma include with each map's bank / offset /
+                column count, in area order.
+
+Validation: for every column of every area, the top of the first
+solid tile must equal the legacy VER 1.1 segment top at that
+column (the legacy tables are kept below). Any mismatch aborts.
+"""
+
+ROWS = 27
+
+# tile ids used here (see gen_tiles.py)
+SKY_HI, SKY_LO, SUN = 0, 1, 2
+CLOUD_A, CLOUD_B, CLOUD_C = 3, 4, 5
+HILL_UP, HILL_DN, HILL_TOP = 6, 7, 8
+GRASS, SOIL, SOIL_DEEP = 16, 17, 18
+GRASS_FY, GRASS_FR = 19, 20
+ROCK_T, ROCK_F, ROCK_DEEP = 24, 25, 26
+STONE_T, STONE_F = 32, 33
+DARK_T, DARK_F = 40, 41
+CAVE_DARK, CEIL_ROCK = 48, 49
+STALAC_A, STALAC_B, STALAG = 50, 51, 52
+CRYSTAL_A, CRYSTAL_B = 53, 54
+TOWER_WALL, BEAM, TOWER_WIN = 56, 57, 58
+PIL_L, PIL_R, PILC_L, PILC_R = 59, 60, 61, 62
+DFRAME_T, DOOR_L, DOOR_M, DOOR_R = 63, 64, 65, 66
+WALL_CR, WALL_CR_W = 72, 73
+WALL_OR, WALL_OR_W = 74, 75
+ROOF, ROOF_L, ROOF_R = 76, 77, 78
+DOOR_CR_T, DOOR_CR_B = 79, 80
+DOOR_OR_T, DOOR_OR_B = 81, 82
+AWNING, SIGN, COUNTER, POLE = 83, 84, 85, 86
+LEAVES_A, LEAVES_B, TRUNK, TRUNK_B = 88, 89, 90, 91
+ROCK_FIELD = 92
+DARK_WALL, BFRAME_T, BLACKDOOR = 96, 97, 98
+DARK_PIL, EMBER = 99, 100
+
+SOLID = {16, 17, 18, 19, 20, 24, 25, 26, 32, 33, 40, 41}
+
+# legacy VER 1.1 terrain profiles: (start_x, top) segments
+LEGACY = {
+    "town":  [(0, 168)],
+    "field": [(0, 168), (192, 160), (240, 152), (288, 144),
+              (336, 136), (416, 144), (448, 152), (480, 160),
+              (512, 168), (576, 160), (608, 152), (640, 128),
+              (768, 136), (800, 144), (832, 152), (864, 160),
+              (896, 168), (1088, 160), (1136, 152), (1184, 144),
+              (1232, 152), (1280, 160), (1328, 168), (1408, 160),
+              (1456, 152), (1488, 160), (1512, 168)],
+    "cave":  [(0, 168), (160, 160), (224, 152), (288, 144),
+              (352, 152), (416, 160), (480, 168), (608, 152),
+              (672, 136), (736, 152), (800, 160), (864, 168)],
+    "tower": [(0, 168), (256, 160), (320, 152), (384, 144),
+              (448, 152), (512, 160), (576, 168)],
+    "final": [(0, 168)],
+}
+
+
+def legacy_top(area, x):
+    top = None
+    for sx, t in LEGACY[area]:
+        if x >= sx:
+            top = t
+    return top
+
+
+class Area:
+    def __init__(self, name, cols, sky, surf, fill, deep=None):
+        self.name = name
+        self.cols = cols
+        self.grid = [[sky] * ROWS for _ in range(cols)]
+        self.surf, self.fill, self.deep = surf, fill, deep
+        for c in range(cols):
+            top = legacy_top(name, c * 8)
+            sr = top // 8
+            self.grid[c][sr] = surf
+            for r in range(sr + 1, ROWS):
+                self.grid[c][r] = fill
+            if deep is not None and c % 7 == 3:
+                for r in range(sr + 2, ROWS - 1):
+                    if (r + c) % 3 == 0:
+                        self.grid[c][r] = deep
+
+    def set(self, c, r, t):
+        if 0 <= c < self.cols and 0 <= r < ROWS:
+            self.grid[c][r] = t
+
+    def fill_rect(self, c0, r0, c1, r1, t):
+        for c in range(c0, c1 + 1):
+            for r in range(r0, r1 + 1):
+                self.set(c, r, t)
+
+    def surf_row(self, c):
+        return legacy_top(self.name, c * 8) // 8
+
+    def column_top(self, c):
+        for r in range(ROWS):
+            if self.grid[c][r] in SOLID:
+                return r * 8
+        return 0xFF
+
+    def bytes(self):
+        out = bytearray()
+        for c in range(self.cols):
+            out += bytes(self.grid[c])
+        return bytes(out)
+
+
+# ----------------------------------------------------------------
+# Town (32 columns): flat ground, three houses, the weapon stall.
+# Buildings are background only (non-solid) -- the player walks
+# in front of them (VER 1.2 direction).
+# ----------------------------------------------------------------
+def build_town():
+    a = Area("town", 32, SKY_LO, GRASS, SOIL, SOIL_DEEP)
+    for c in range(32):                       # high sky band
+        for r in range(0, 12):
+            a.set(c, r, SKY_HI)
+    for c in (25, 26, 27):                    # the sun
+        for r in (2, 3, 4):
+            a.set(c, r, SUN)
+    # house A (cream): body cols 2-7 rows 11-20, roof row 10
+    a.fill_rect(2, 11, 7, 20, WALL_CR)
+    a.set(1, 10, ROOF_L)
+    for c in range(2, 8):
+        a.set(c, 10, ROOF)
+    a.set(8, 10, ROOF_R)
+    a.set(3, 13, WALL_CR_W)
+    a.set(5, 13, WALL_CR_W)
+    a.set(3, 16, WALL_CR_W)
+    a.set(4, 17, DOOR_CR_T)
+    a.set(4, 18, DOOR_CR_T)
+    a.set(4, 19, DOOR_CR_B)
+    a.set(4, 20, DOOR_CR_B)
+    # house B (cream): body cols 11-15 rows 13-20, roof row 12
+    a.fill_rect(11, 13, 15, 20, WALL_CR)
+    a.set(10, 12, ROOF_L)
+    for c in range(11, 16):
+        a.set(c, 12, ROOF)
+    a.set(16, 12, ROOF_R)
+    a.set(12, 15, WALL_CR_W)
+    a.set(14, 15, WALL_CR_W)
+    # house C (orange): body cols 20-26 rows 12-20, roof row 11
+    a.fill_rect(20, 12, 26, 20, WALL_OR)
+    a.set(19, 11, ROOF_L)
+    for c in range(20, 27):
+        a.set(c, 11, ROOF)
+    a.set(27, 11, ROOF_R)
+    a.set(21, 14, WALL_OR_W)
+    a.set(24, 14, WALL_OR_W)
+    a.set(21, 17, WALL_OR_W)
+    # weapon stall: cols 8-10
+    for c in (8, 9, 10):
+        a.set(c, 16, AWNING)
+    a.set(10, 17, SIGN)
+    a.set(8, 17, POLE)
+    a.set(8, 18, POLE)
+    a.set(8, 19, COUNTER)
+    a.set(9, 19, COUNTER)
+    a.set(8, 20, COUNTER)
+    a.set(9, 20, COUNTER)
+    return a
+
+
+# ----------------------------------------------------------------
+# Field (192 columns): rolling grass, hills, clouds, trees.
+# ----------------------------------------------------------------
+def build_field():
+    a = Area("field", 192, SKY_LO, GRASS, SOIL, SOIL_DEEP)
+    for c in range(192):
+        for r in range(0, 12):
+            a.set(c, r, SKY_HI)
+    # clouds (legacy positions, snapped to the grid)
+    def cloud(c0, r):
+        a.set(c0 + 1, r, CLOUD_B)
+        a.set(c0 + 2, r, CLOUD_B)
+        a.set(c0, r + 1, CLOUD_A)
+        a.set(c0 + 1, r + 1, CLOUD_A)
+        a.set(c0 + 2, r + 1, CLOUD_A)
+        a.set(c0 + 3, r + 1, CLOUD_A)
+    cloud(20, 3)      # x ~164, y ~30
+    cloud(62, 5)      # x ~504, y ~44
+    cloud(99, 3)      # x ~794, y ~26
+    cloud(156, 3)     # x ~1250, y ~30
+    # distant hills: stepped silhouettes resting on the local
+    # ground line (never covering the surface cell itself)
+    def hill(c0, c1, peak):
+        n = c1 - c0 + 1
+        for i, c in enumerate(range(c0, c1 + 1)):
+            base = a.surf_row(c)
+            h = min(i + 1, n - i, peak)
+            for r in range(base - h, base):
+                a.set(c, r, HILL_TOP)
+            if i == 0:
+                a.set(c, base - h, HILL_UP)
+            if i == n - 1:
+                a.set(c, base - h, HILL_DN)
+    hill(26, 45, 4)   # x 214-374, y ~108
+    hill(84, 106, 4)  # x 680-870, y ~110
+    hill(133, 152, 4)  # x 1074-1244, y ~104
+    # trees: canopy 3 wide x 2 tall, trunk 2 tall, base at surface
+    def tree(c):
+        sr = a.surf_row(c + 1)
+        for dc in (-1, 0, 1):
+            a.set(c + dc, sr - 4, LEAVES_A)
+            a.set(c + dc, sr - 3, LEAVES_B)
+        a.set(c, sr - 2, TRUNK)
+        a.set(c, sr - 1, TRUNK_B)
+    for x in (52, 370, 550, 908, 1006, 1246):
+        tree(x // 8)
+    # boulders on the ground line
+    for x in (164, 404, 724, 1350):
+        c = x // 8
+        a.set(c, a.surf_row(c) - 1, ROCK_FIELD)
+    # flowered surface patches
+    for c, t in ((11, GRASS_FY), (55, GRASS_FR), (118, GRASS_FY),
+                 (150, GRASS_FR)):
+        a.set(c, a.surf_row(c), t)
+    return a
+
+
+# ----------------------------------------------------------------
+# Cave (128 columns): dark, ceiling rock, crystals.
+# ----------------------------------------------------------------
+def build_cave():
+    a = Area("cave", 128, CAVE_DARK, ROCK_T, ROCK_F, ROCK_DEEP)
+    for c in range(128):
+        a.set(c, 0, CEIL_ROCK)
+        a.set(c, 1, CEIL_ROCK)
+    # stalactites (legacy x / length, snapped)
+    for x, ln in ((60, 22), (210, 16), (350, 28), (520, 18),
+                  (700, 24), (880, 15), (960, 20)):
+        c = x // 8
+        rows = max(1, ln // 8)
+        for i in range(rows):
+            a.set(c, 2 + i, STALAC_A if i < rows - 1 else STALAC_B)
+    # stalagmites and crystals stand on the surface
+    for x in (120, 520, 700, 940):
+        c = x // 8
+        sr = a.surf_row(c)
+        a.set(c, sr - 1, STALAG)
+    for x, t in ((300, CRYSTAL_A), (640, CRYSTAL_A),
+                 (760, CRYSTAL_B)):
+        c = x // 8
+        a.set(c, a.surf_row(c) - 1, t)
+    return a
+
+
+# ----------------------------------------------------------------
+# Tower (96 columns): stone walls, beams, windows, pillars, and
+# the boss door at the east end (cols 89-95, rows 12-20).
+# ----------------------------------------------------------------
+def build_tower():
+    a = Area("tower", 96, TOWER_WALL, STONE_T, STONE_F)
+    for c in range(96):
+        for r in (7, 15):
+            a.set(c, r, BEAM)
+    for x in (60, 300, 540):                  # windows
+        c = x // 8
+        for dc in range(3):
+            for r in range(3, 7):
+                a.set(c + dc, r, TOWER_WIN)
+    for x in (150, 390, 630):                 # pillars
+        c = x // 8
+        a.set(c, 8, PILC_L)
+        a.set(c + 1, 8, PILC_R)
+        for cc in (c, c + 1):
+            for r in range(9, a.surf_row(cc)):
+                a.set(cc, r, PIL_L if cc == c else PIL_R)
+    # boss door: frame cols 89 and 95, dark door between
+    for c in range(89, 96):
+        a.set(c, 12, DFRAME_T)
+    for r in range(13, 21):
+        a.set(89, r, DOOR_L)
+        a.set(95, r, DOOR_R)
+        for c in range(90, 95):
+            a.set(c, r, DOOR_M)
+    return a
+
+
+# ----------------------------------------------------------------
+# Final area "the black corridor" (64 columns): dark brick,
+# the entry black door at the west end, the true boss door at
+# the east end (cols 59-62).
+# ----------------------------------------------------------------
+def build_final():
+    a = Area("final", 64, DARK_WALL, DARK_T, DARK_F)
+    for c in (12, 30, 48):                    # dark pillars
+        for r in range(8, 21):
+            a.set(c, r, DARK_PIL)
+    for c, r in ((20, 6), (36, 10), (52, 5), (8, 14), (44, 16)):
+        a.set(c, r, EMBER)
+    # entry door (west, cols 1-4)
+    for c in range(1, 5):
+        a.set(c, 12, BFRAME_T)
+    for r in range(13, 21):
+        for c in range(1, 5):
+            a.set(c, r, BLACKDOOR)
+    # the true boss door (east, cols 59-62)
+    for c in range(59, 63):
+        a.set(c, 12, BFRAME_T)
+    a.set(60, 11, EMBER)
+    a.set(61, 11, EMBER)
+    for r in range(13, 21):
+        for c in range(59, 63):
+            a.set(c, r, BLACKDOOR)
+    return a
+
+
+AREAS = [build_town(), build_field(), build_cave(), build_tower(),
+         build_final()]
+BANK_A = ["town", "field"]
+BANK_B = ["cave", "tower", "final"]
+
+
+def main():
+    # ---- validation: column tops must match the legacy terrain
+    bad = 0
+    for a in AREAS:
+        for c in range(a.cols):
+            want = legacy_top(a.name, c * 8)
+            got = a.column_top(c)
+            if got != want:
+                print(f"MISMATCH {a.name} col {c} (x={c*8}): "
+                      f"tile top {got} != legacy {want}")
+                bad += 1
+    if bad:
+        raise SystemExit(f"{bad} column top mismatches -- abort")
+    print("column tops: all areas match the VER 1.1 terrain")
+
+    by_name = {a.name: a for a in AREAS}
+    for label, names in (("maps_a", BANK_A), ("maps_b", BANK_B)):
+        blob = bytearray()
+        for n in names:
+            blob += by_name[n].bytes()
+        with open(f"{label}.bin", "wb") as f:
+            f.write(blob)
+        print(f"{label}.bin = {len(blob)} bytes")
+    with open("map_layout.inc", "w") as f:
+        f.write("; generated by gen_maps.py -- do not edit\n")
+        off = {"maps_a": 0, "maps_b": 0}
+        bank = {"maps_a": 6, "maps_b": 7}
+        for a in AREAS:
+            label = "maps_a" if a.name in BANK_A else "maps_b"
+            f.write(f"MAP_{a.name.upper()}_BANK\tequ\t\t{bank[label]}\n")
+            f.write(f"MAP_{a.name.upper()}_OFFS\tequ\t\t{off[label]}\n")
+            f.write(f"MAP_{a.name.upper()}_COLS\tequ\t\t{a.cols}\n")
+            off[label] += a.cols * ROWS
+    print("map_layout.inc written")
+
+
+if __name__ == "__main__":
+    main()
