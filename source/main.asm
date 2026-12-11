@@ -415,6 +415,28 @@ VRAM_SAT3		:= 0x0000		; low half of 0x30000 (R#5/R#11)
 VRAM_SPT3		:= 0x8000		; low half of 0x28000 (R#6)
 SAT3_HI			:= 3			; 0x30000 >> 16
 SPT3_HI			:= 2			; 0x28000 >> 16
+; VER 1.2.1: the SAT is written twice, at 0x30000 and at
+; 0x30180, and R#5 = 0x03 makes the register base 0x30180.
+; VER 1.2 put the register base at 0x30000 (R#5 = 0x00) and
+; the in-game HUD vanished on BlueMSX+ (the user's report):
+; planes 0-15 showed, planes 16-63 did not. Mode 3
+; attribute fetch does not read the table linearly from
+; the register base on every implementation: the plane
+; number's high bits reach the fetch address only where
+; the base's own bits 7-8 are set (VER 1.1's base 0x7680
+; had both bits set in effect -- R#5 = 0xED -- which is
+; why it worked). Measured on BlueMSX+ v3.2.0-pre-alpha
+; (2026-12-12): base 0x30000 (bits 7-8 = 0) and 0x30080
+; (bit 7 only) both lose planes 16+, base 0x30180 (bits
+; 7-8 = 3) renders all 27 planes. With base 0x30180 the
+; window model reads planes 0-31 linearly from 0x30000,
+; and the second copy at 0x30180 serves implementations
+; that fetch linearly from the register base (the fork's
+; physical-VRAM audit reads both copies). Both copies are
+; kept identical at every upload. On the fork both bases
+; worked; the dual write keeps every known fetch model
+; correct.
+VRAM_SAT3B		:= 0x0180		; low half of 0x30180 (second copy)
 PAL_DATA_ADDR	:= 0x8204		; bank 2: 256-entry EPAL palette (768 B)
 
 		org			0x4000
@@ -671,9 +693,11 @@ init_screen::
 		call		vdp_wreg
 
 		; Sprite table bases (G7 layout): attribute table at
-		; 0x30000 (R#5 = 0x00, R#11 = 0x06), pattern sheet at
-		; 0x28000 (R#6 = 0x50).
-		xor			a, a			; R#5: SAT base low
+		; 0x30000 with register base 0x30180 (R#5 = 0x03,
+		; R#11 = 0x06; see the VRAM_SAT3 comment for why the
+		; base is offset by 0x180 and the table is written
+		; twice), pattern sheet at 0x28000 (R#6 = 0x50).
+		ld			a, 3			; R#5: SAT base low (0x30180)
 		ld			b, 5
 		call		vdp_wreg
 		ld			a, 6			; R#11: SAT base high
@@ -1485,11 +1509,19 @@ init_sprites::
 
 		; All 27 planes start as terminators (Y = 216);
 		; update_sprite rewrites every plane on the first frame.
+		; (VER 1.2.1: both SAT copies, 0x30000 and 0x30180.)
 		ld			hl, VRAM_SAT3
 		ld			a, SAT3_HI
 		call		vram_write_addr
 		ld			b, 27
-	ai_plane:
+		call		ai_fill
+		ld			hl, VRAM_SAT3B
+		ld			a, SAT3_HI
+		call		vram_write_addr
+		ld			b, 27
+		call		ai_fill
+		ret
+	ai_fill:
 		push		bc
 		ld			a, 216
 		out			[IO_VDP_PORT0], a
@@ -1499,7 +1531,7 @@ init_sprites::
 		out			[IO_VDP_PORT0], a
 		djnz		ai_zero
 		pop			bc
-		djnz		ai_plane
+		djnz		ai_fill
 		ret
 		endscope
 
@@ -5078,7 +5110,15 @@ update_sprite::
 		call		emit_plane
 
 		; --- copy the buffer to the attribute table ---
+		; (VER 1.2.1: written at both 0x30000 and 0x30180;
+		; see the VRAM_SAT3 comment)
 		ld			hl, VRAM_SAT3
+		ld			a, SAT3_HI
+		call		vram_write_addr
+		ld			hl, WK_SATBUF
+		ld			bc, (216 << 8) | IO_VDP_PORT0
+		otir
+		ld			hl, VRAM_SAT3B
 		ld			a, SAT3_HI
 		call		vram_write_addr
 		ld			hl, WK_SATBUF
@@ -7646,8 +7686,14 @@ title_sprites::
 		ld			d, 0
 		ld			e, 0x00
 		call		ts_emit
-		; upload the table
+		; upload the table (VER 1.2.1: both SAT copies)
 		ld			hl, VRAM_SAT3
+		ld			a, SAT3_HI
+		call		vram_write_addr
+		ld			hl, WK_SATBUF
+		ld			bc, (128 << 8) | IO_VDP_PORT0
+		otir
+		ld			hl, VRAM_SAT3B
 		ld			a, SAT3_HI
 		call		vram_write_addr
 		ld			hl, WK_SATBUF
@@ -7854,8 +7900,15 @@ ending_sprites::
 		ld			d, 0
 		ld			e, 0x00
 		call		es_emit
-		; upload the table (4 planes = 32 bytes)
+		; upload the table (4 planes = 32 bytes;
+		; VER 1.2.1: both SAT copies)
 		ld			hl, VRAM_SAT3
+		ld			a, SAT3_HI
+		call		vram_write_addr
+		ld			hl, WK_SATBUF
+		ld			bc, (32 << 8) | IO_VDP_PORT0
+		otir
+		ld			hl, VRAM_SAT3B
 		ld			a, SAT3_HI
 		call		vram_write_addr
 		ld			hl, WK_SATBUF
@@ -7979,7 +8032,7 @@ menu_cont_str::
 clear_str::
 		defb		"CLEARED!", 0
 ver_str::
-		defb		"VER 1.2", 0
+		defb		"VER 1.2.1", 0
 
 ; -----------------------------------------------------------------------------
 ;	Title backdrop rectangles: flag, DX, DY, NX, NY (words),

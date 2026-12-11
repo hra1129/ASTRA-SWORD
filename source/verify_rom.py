@@ -154,7 +154,8 @@ def main():
           "game-over line is present")
     check(b"\x3E\x40" in code, "SRAM window select (LD A,0x40) is present")
     check(b"\xCD\xD5\x00" in code, "code calls GTSTCK (0x00D5) for the title joystick")
-    check(b"VER 1.2" in code, "title version string is VER 1.2")
+    check(b"VER 1.2.1" in code, "title version string is VER 1.2.1")
+    check(b"\x3E\x03\x06\x05" in code, "code loads R#5 value 3 (SAT register base 0x30180, VER 1.2.1)")
 
     # --- bosses (M8 + VER 1.2 generalisation) ---
     check(bytes([2, 240, 241, 10, 15, 20, 1, 2, 3, 5]) in code,
