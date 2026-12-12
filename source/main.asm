@@ -182,6 +182,8 @@ WK_WARP_KEY		:= 0xC093		; key of the pending warp (0 = UP / away,
 WK_WARP_MG		:= 0xC396		; player magnification during the warp
 								; animation (mode 3 MGX / MGY value)
 WK_ANIM_PH		:= 0xC395		; last background-animation phase key
+WK_ANIM_COL		:= 0xC397		; VER 1.5.1: animator sweep cursor (0xFF = idle)
+WK_ANIM_BUD		:= 0xC398		; VER 1.5.1: animator columns left this frame
 WK_ANIM_END		:= 0xC39A		; last ring column of the animator scan
 WK_ANIM_TMP		:= 0xC39B		; animator / warp-emit scratch byte
 WK_ANIM_TGT		:= 0xC800		; per-tile animation targets (256 bytes:
@@ -323,6 +325,7 @@ TILE_ATTR_ADDR	:= 0x8004		; bank 2: tile attribute table (bit0 = solid)
 TILE_FLAT_ADDR	:= 0x8104		; bank 2: tile flat-colour table
 TILEGFX_BANK	:= 4			; ROM bank of the background tile sheet
 MAP_ROWS		:= 27			; tile rows per map column (216 lines)
+ANIM_COL_BUDGET	:= 8			; VER 1.5.1: animator columns per frame
 
 ; M4 constants
 HP_MAX			:= 16			; player HP (also the start value)
@@ -1247,7 +1250,9 @@ anim_rebuild::
 		inc			hl
 		ld			c, [hl]		; C = phase-1 variant
 		ld			a, [WK_ANIM_PH]
-		and			a, 0x04		; slow phase bit
+		and			a, 0x02		; slow phase bit (VER 1.5.1: the
+						; phase key is (FRAME >> 3) & 7, whose
+						; bit 1 toggles every 16 frames)
 		jr			nz, arb_s_on
 		ld			a, e		; phase 0: the base tile itself
 						; (the copy pass restores it)
@@ -1269,33 +1274,34 @@ anim_rebuild::
 
 		scope		sc_update_tile_anim
 update_tile_anim::
-		; phase key = fast | (slow << 2), with
-		; fast = (WK_FRAME >> 3) & 3, slow = (WK_FRAME >> 4) & 1
+		; VER 1.5.1: the phase sweep is DISTRIBUTED over
+		; the phase period. VER 1.5 re-copied every animated
+		; cell of the whole ring on the single phase-change
+		; frame; measured on the emulator, that frame cost
+		; about 6 VDP frames in the pond / waterfall area
+		; and the game fell to about 2/3 speed there -- the
+		; hitch reported from real play. A phase change now
+		; only rebuilds the target table and restarts a
+		; sweep cursor; each frame then re-copies at most
+		; ANIM_COL_BUDGET columns, so a full 64-column ring
+		; sweep completes inside the 8-frame fast period
+		; and no single frame carries the whole cost.
+		; Phase key = (WK_FRAME >> 3) & 7: bits 0-1 are
+		; the fast phase, bit 1 doubles as the slow phase
+		; bit (16-frame period; anim_rebuild tests bit 1).
 		ld			a, [WK_FRAME]
 		rrca
 		rrca
 		rrca
-		and			a, 0x1F		; A = v = (WK_FRAME >> 3) & 31
-		ld			c, a
-		and			a, 0x03
-		ld			b, a			; B = fast phase
-		ld			a, c
-		and			a, 0x02
-		add			a, a		; the slow bit, moved to bit 2
-		or			a, b
-		ld			b, a			; B = phase key
-		ld			a, [WK_ANIM_PH]
+		and			a, 0x07		; A = phase key
+		ld			b, a
+		ld			hl, WK_ANIM_PH
+		ld			a, [hl]
 		cp			a, b
-		ret			z			; no phase change: nothing to do
-		ld			a, b
-		ld			[WK_ANIM_PH], a
+		jr			z, uta_sweep	; no change: continue the sweep
+		ld			[hl], b
 		call		anim_rebuild
-		; scan the ring's valid columns
-		ld			hl, [WK_RING_FROM]
-		ld			de, [WK_RING_TO]
-		or			a, a
-		sbc			hl, de
-		ret			z			; empty range (never in practice)
+		; restart the sweep at the ring's first column
 		ld			hl, [WK_RING_FROM]
 		srl			h
 		rr			l
@@ -1304,7 +1310,7 @@ update_tile_anim::
 		srl			h
 		rr			l				; HL = first column
 		ld			a, l
-		ld			[WK_COLIDX], a
+		ld			[WK_ANIM_COL], a
 		ld			hl, [WK_RING_TO]
 		dec			hl
 		srl			h
@@ -1315,7 +1321,17 @@ update_tile_anim::
 		rr			l				; HL = last column
 		ld			a, l
 		ld			[WK_ANIM_END], a
+	uta_sweep:
+		ld			a, ANIM_COL_BUDGET
+		ld			[WK_ANIM_BUD], a
 	uta_col:
+		ld			a, [WK_ANIM_COL]
+		ld			b, a
+		ld			a, [WK_ANIM_END]
+		cp			a, b
+		jr			c, uta_done	; cursor past the end: finish
+		ld			a, b
+		ld			[WK_COLIDX], a
 		call		fetch_column
 		; ring position of this column: p = (col * 8) mod 512
 		ld			a, [WK_COLIDX]
@@ -1357,15 +1373,16 @@ update_tile_anim::
 		ld			[WK_R_RY], a
 		cp			a, MAP_ROWS
 		jr			nz, uta_row
-		ld			a, [WK_COLIDX]
-		ld			b, a
-		ld			a, [WK_ANIM_END]
-		cp			a, b
-		ret			z
-		ld			a, b
-		inc			a
-		ld			[WK_COLIDX], a
-		jr			uta_col
+		ld			hl, WK_ANIM_COL
+		inc			[hl]		; cursor to the next column
+		ld			hl, WK_ANIM_BUD
+		dec			[hl]
+		jr			nz, uta_col
+		ret					; budget spent: resume next frame
+	uta_done:
+		ld			a, 0xFF
+		ld			[WK_ANIM_COL], a	; park the cursor: idle
+		ret
 		endscope
 
 ; -----------------------------------------------------------------------------
@@ -2048,7 +2065,13 @@ wait_vblank::
 ;	so an area transition can always place the player grounded
 ;	at Y = GROUND_Y on the far side. The tower's east edge is
 ;	a wall: area 4 (the black corridor) is entered through
-;	the tower's black door only.
+;	the tower's black door only. VER 1.5.1: edge exits exist
+;	only on the main chain (east 0->1->2->3, west 1->2->3->4
+;	in reverse, plus the corridor's west edge back to the
+;	tower). The branch / side areas (5-9) have NO edge exits:
+;	they are entered and left by their door / path warps
+;	only. (Before 1.5.1 their west edges exited into area-1
+;	-- a different area -- and stranded the player.)
 ; -----------------------------------------------------------------------------
 ; Backdrop palette index per area (R#7): sky high for the
 ; outdoor areas, cave darkness, tower wall, the void.
@@ -4941,6 +4964,15 @@ try_move_left::
 		ld			a, [WK_AREA]
 		or			a, a
 		ret			z				; town: the edge is a wall
+		cp			a, 5
+		ret			nc				; VER 1.5.1: the cave branches and
+									; field side paths (areas 5-9) have
+									; no west neighbour -- area-1 is a
+									; different area, not their parent,
+									; and landing at its east edge
+									; stranded the player inside its
+									; end wall with no way back east.
+									; Branches return by door / path.
 		ld			a, 2
 		ld			[WK_EXIT], a
 		ret
@@ -5405,8 +5437,32 @@ update_player::
 ;	always lands grounded at GROUND_Y; the scroll ring is
 ;	rebuilt around the entry point at once.
 ; -----------------------------------------------------------------------------
+; -----------------------------------------------------------------------------
+;	VER 1.5.1: blank the display (R#1 bit6) while an area
+;	switch rebuilds the scroll ring, and restore it when the
+;	rebuild finishes (reset_ring_current calls
+;	unblank_display on every exit path). The rebuild can
+;	span several frames; unblanked it is displayed with the
+;	previous area's scroll value, so one frame shows the old
+;	area on one side and the new area on the other (seen in
+;	the user's VER 1.5 play video). R#1's live value is kept
+;	in RG1SAV by init_screen, and nothing else writes R#1.
+; -----------------------------------------------------------------------------
+		scope		sc_blank_display
+unblank_display::
+		ld			a, [RG1SAV]
+		jr			bd_write
+blank_display::
+		ld			a, [RG1SAV]
+		and			a, 0xBF		; BL = 0: display off
+	bd_write:
+		ld			b, 1
+		jp			vdp_wreg
+		endscope
+
 		scope		sc_do_transition
 do_transition::
+		call		blank_display	; VER 1.5.1: hide the ring rebuild
 		ld			a, [WK_EXIT]
 		cp			a, 3
 		jr			z, dt_door		; VER 1.2: through the black door
@@ -5528,6 +5584,7 @@ try_warp::
 ; -----------------------------------------------------------------------------
 		scope		sc_do_warp
 do_warp::
+		call		blank_display	; VER 1.5.1: hide the ring rebuild
 		ld			a, [WK_WARP]
 		dec			a				; warp_table index
 		ld			l, a
@@ -8619,7 +8676,7 @@ reset_ring_current::
 		ld			de, [WK_RING_TO]
 		or			a, a
 		sbc			hl, de
-		ret			nc				; cursor reached TO
+		jr			nc, rrc_done	; cursor reached TO
 		ld			hl, [WK_T1]
 		push		hl
 		call		draw_chunk
@@ -8628,6 +8685,11 @@ reset_ring_current::
 		add			hl, de
 		ld			[WK_T1], hl
 		jr			rrc_loop
+	rrc_done:
+		; VER 1.5.1: the rebuild is complete; show the new
+		; area (a no-op write when the display was not
+		; blanked, e.g. at game start / respawn).
+		jp			unblank_display
 		endscope
 
 ; -----------------------------------------------------------------------------
@@ -8672,6 +8734,8 @@ start_game::
 		ld			a, [WK_SAVBUF + 12]
 		ld			[WK_CHEST_OPEN], a	; VER 1.4: chest flags restored
 	sg_common:
+		ld			a, 0xFF		; VER 1.5.1: animator sweep idle
+		ld			[WK_ANIM_COL], a
 		; VER 1.4: seed the flappy RNG from the frame
 		; counter -- the title wait is player timing, so
 		; every power-on plays a different pattern
@@ -9697,7 +9761,7 @@ menu_cont_str::
 clear_str::
 		defb		"CLEARED!", 0
 ver_str::
-		defb		"VER 1.5", 0
+		defb		"VER 1.5.1", 0
 
 ; -----------------------------------------------------------------------------
 ;	Title rectangles (VER 1.3.1: only the menu box is left;

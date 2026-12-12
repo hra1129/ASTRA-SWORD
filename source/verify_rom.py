@@ -19,7 +19,7 @@ import struct
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
-ROM = HERE / "astra_sword.rom"
+ROM = HERE.parent / "files" / "astra_sword_ver15.rom"
 
 
 def sym(name):
@@ -214,7 +214,7 @@ def main():
           "game-over line is present")
     check(b"\x3E\x40" in code, "SRAM window select (LD A,0x40) is present")
     check(b"\xCD\xD5\x00" in code, "code calls GTSTCK (0x00D5) for the title joystick")
-    check(b"VER 1.5" in code, "title version string is VER 1.5")
+    check(b"VER 1.5.1" in code, "title version string is VER 1.5.1")
     check(bytes([5, 0, 216, 1, 168, 0, 100, 0, 6, 1, 88, 2, 168, 1, 0, 0]) in code,
           "chest table entries #0/#1 are adjacent (8-byte stride, VER 1.4 diag7)")
     check(b"YOU GOT " in code, "chest gold line head is present (VER 1.4)")

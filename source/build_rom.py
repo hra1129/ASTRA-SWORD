@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assemble the 512 KiB ASCII8 MegaROM image (VER 1.5).
+"""Assemble the 512 KiB ASCII8 MegaROM image (VER 1.5.1).
 
 Layout (8 KiB banks x 64):
   main.bin is assembled for 0x4000-0x7FFF and split into
@@ -16,7 +16,7 @@ import pathlib
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
-OUT = HERE / "astra_sword.rom"
+OUT = HERE.parent / "files" / "astra_sword_ver151.rom"
 BANK = 8192
 TOTAL_BANKS = 64
 
