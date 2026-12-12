@@ -7258,20 +7258,55 @@ update_title::
 		endscope
 
 ; -----------------------------------------------------------------------------
-;	Draw the title picture: the HMMV backdrop (title_fill),
-;	the game name in double-size font glyphs, and the menu
+;	VER 1.3.1: paint the title picture from the title tile
+;	map (bank 6, after the field map) with the game's own
+;	column painter, so the title wears the same art as the
+;	game itself: gradient sky, the satellite, brick houses.
+;	The menu box is drawn over it from title_rects.
+; -----------------------------------------------------------------------------
+		scope		sc_title_backdrop
+title_backdrop::
+		ld		a, MAP_TITLE_BANK
+		ld		[WK_MAPBANK], a
+		ld		hl, MAP_TITLE_OFFS
+		ld		de, 0x8000
+		add		hl, de
+		ld		[WK_MAPPTR], hl
+		xor		a, a
+		ld		[WK_SL_PAGE], a	; ring page 0
+		ld		[WK_COLIDX], a
+		ld		[WK_T2], a		; ring DX of the column
+	tbd_loop:
+		call		draw_column
+		ld		a, [WK_T2]
+		add		a, 8
+		ld		[WK_T2], a
+		ld		a, [WK_COLIDX]
+		inc		a
+		ld		[WK_COLIDX], a
+		cp		a, MAP_TITLE_COLS
+		jr		nz, tbd_loop
+		ret
+		endscope
+
+; -----------------------------------------------------------------------------
+;	Draw the title picture: the tile backdrop
+;	(title_backdrop: the game's own tile art, VER 1.3.1),
+;	the menu box over it (title_fill), the game name in
+;	double-size font glyphs, and the menu
 ;	lines in normal size (CONTINUE only with a valid save,
 ;	CLEARED! only with the clear flag set).
 ; -----------------------------------------------------------------------------
 		scope		sc_title_draw
 title_draw::
+		call		title_backdrop
 		ld			hl, title_rects
 		call		title_fill
 		ld			hl, title_str
 		ld			a, 28			; y
 		ld			b, 40			; x
 		ld			c, 115			; color (title lettering)
-		ld			d, 17			; background index (upper sky)
+		ld			d, 132			; background index (sky gradient at the logo rows)
 		call		tt_text2x
 		ld			hl, menu_new_str
 		ld			a, 118
@@ -7296,12 +7331,12 @@ title_draw::
 		ld			a, 158
 		ld			b, 96
 		ld			c, 47
-		ld			d, 19			; background index (lower sky)
+		ld			d, 147			; background index (sky gradient at the badge row)
 		call		tt_text1x
 	td_ver:
 		ld			hl, ver_str
 		ld			a, 196			; y (over the soil strip)
-		ld			b, 192			; x
+		ld			b, 184			; x (9 chars: ends at dot 255)
 		ld			c, 63			; color (brass on soil)
 		ld			d, 36			; background index (soil)
 		call		tt_text1x
@@ -8032,67 +8067,21 @@ menu_cont_str::
 clear_str::
 		defb		"CLEARED!", 0
 ver_str::
-		defb		"VER 1.3", 0
+		defb		"VER 1.3.1", 0
 
 ; -----------------------------------------------------------------------------
-;	Title backdrop rectangles: flag, DX, DY, NX, NY (words),
-;	color byte, ARG, CMD -- the world table's record format.
+;	Title rectangles (VER 1.3.1: only the menu box is left;
+;	the backdrop itself is the tile picture painted by
+;	title_backdrop). Record format: flag, DX, DY, NX, NY
+;	(words), color byte, ARG, CMD.
 ; -----------------------------------------------------------------------------
 title_rects::
 		defb		0
-		defw		0, 0, 256, 100
-		defb		17, 0, 0xC0		; upper sky
-		defb		0
-		defw		0, 100, 256, 68
-		defb		19, 0, 0xC0		; lower sky
-		defb		0
-		defw		204, 14, 24, 24
-		defb		21, 0, 0xC0		; sun
-		defb		0
-		defw		28, 22, 32, 8
-		defb		23, 0, 0xC0		; cloud
-		defb		0
-		defw		150, 40, 24, 8
-		defb		23, 0, 0xC0		; cloud
-		defb		0
-		defw		24, 104, 48, 64
-		defb		49, 0, 0xC0		; house A body
-		defb		0
-		defw		20, 96, 56, 10
-		defb		55, 0, 0xC0		; house A roof
-		defb		0
-		defw		36, 120, 8, 10
-		defb		58, 0, 0xC0		; house A window
-		defb		0
-		defw		52, 120, 8, 10
-		defb		58, 0, 0xC0		; house A window
-		defb		0
-		defw		41, 144, 10, 24
-		defb		59, 0, 0xC0		; house A door
-		defb		0
-		defw		184, 96, 56, 72
-		defb		52, 0, 0xC0		; house C body
-		defb		0
-		defw		180, 88, 64, 10
-		defb		55, 0, 0xC0		; house C roof
-		defb		0
-		defw		196, 112, 8, 10
-		defb		58, 0, 0xC0		; house C window
-		defb		0
-		defw		216, 112, 8, 10
-		defb		58, 0, 0xC0		; house C window
-		defb		0
-		defw		206, 136, 8, 10
-		defb		58, 0, 0xC0		; house C window
+		defw		83, 109, 90, 42
+		defb		113, 0, 0xC0		; menu box frame
 		defb		0
 		defw		84, 110, 88, 40
 		defb		124, 0, 0xC0		; menu box
-		defb		0
-		defw		0, 168, 256, 8
-		defb		33, 0, 0xC0		; grass strip
-		defb		0
-		defw		0, 176, 256, 36
-		defb		36, 0, 0xC0		; soil
 		defb		0xFF
 
 ; -----------------------------------------------------------------------------

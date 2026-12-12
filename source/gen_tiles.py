@@ -207,6 +207,21 @@ pal(163, 26, 21, 14)   # cream brick, mid-dark shade
 pal(164, 23, 14, 6)    # orange brick, mid-dark shade
 
 # ----------------------------------------------------------------
+# VER 1.3.1 additions: the satellite (a pale moon visible in the
+# daytime sky -- this is not Earth). Silvery blue-white body,
+# lit from the upper left, shading falling off to the lower
+# right, with maria and craters. Indices 165-172 were reserved.
+# ----------------------------------------------------------------
+pal(165, 29, 30, 31)   # moon bright (lit limb)
+pal(166, 25, 26, 29)   # moon light
+pal(167, 20, 22, 27)   # moon mid
+pal(168, 15, 18, 24)   # moon shade
+pal(169, 11, 14, 20)   # moon deep (terminator)
+pal(170, 17, 19, 25)   # crater floor
+pal(171, 12, 15, 21)   # crater shadow
+pal(172, 27, 28, 30)   # crater rim light
+
+# ----------------------------------------------------------------
 # Tile definitions. id: (name, rows, cmap). Rows keep the
 # SCREEN 5 art (hex chars); cmap maps every used character to a
 # background palette index (>= 16).
@@ -1134,6 +1149,86 @@ def _grass_top_var(seed):
 
 ptile(211, "grass_top_b", _grass_top_var(1))
 ptile(212, "grass_top_c", _grass_top_var(2))
+
+
+# --- the satellite (VER 1.3.1) ---
+# The daytime moon of this world, drawn on a virtual canvas
+# and cut into row-keyed tiles: dots outside the disc take the
+# sky gradient colour of the tile's own map row, like the
+# clouds and hills, so the disc sits seamlessly in the sky.
+# Big moon: 40x40 canvas, placed at map cols 24-28, rows 1-5
+# (tile ids 213-237). Small companion moon: 16x16 at map
+# rows 2-3 (ids 238-241). Light falls from the upper left.
+import math as _math
+
+
+def _moon_dot(gx, gy, size, maria, craters):
+    """Moon palette index at canvas dot (gx, gy), or None
+    for sky."""
+    c = (size - 1) / 2.0
+    R = size / 2.0 - 1.5
+    dx, dy = gx - c, gy - c
+    d = _math.hypot(dx, dy)
+    if d > R + 0.9:
+        return None
+    if d > R - 0.4:
+        # soft limb: dither the edge against the sky
+        return 167 if _hash(gx, gy, 913) < 150 else None
+    s = (dx + dy) / (2.0 * R)      # -1 lit side .. +1 dark side
+    if s < -0.30:
+        col = 165
+    elif s < 0.22:
+        col = 166
+    elif s < 0.55:
+        col = 167
+    elif s < 0.82:
+        col = 168
+    else:
+        col = 169
+    # craters: the floor is darker on the side away from the
+    # light; a broken bright rim arc catches light on that
+    # same outer edge
+    for cx, cy, cr in craters:
+        cd = _math.hypot(gx - cx, gy - cy)
+        t = (gx - cx) + (gy - cy)
+        if cd < cr:
+            return 170 if t < 0 else 171
+        if cd < cr + 1.1 and t >= 0 and _hash(gx, gy, 733) < 190:
+            return 172
+    # maria: broad soft patches, one shade step down
+    for mx, my, mr in maria:
+        md = _math.hypot(gx - mx, gy - my)
+        if md < mr:
+            if md < mr * 0.7 or _hash(gx, gy, 517) < 170:
+                col = {165: 166, 166: 167, 167: 168,
+                       168: 169, 169: 169}[col]
+            break
+    return col
+
+
+def _moon_tile(size, ox, oy, row, maria, craters):
+    def fn(x, y):
+        v = _moon_dot(ox + x, oy + y, size, maria, craters)
+        return sky_grad(row) if v is None else v
+    return fn
+
+
+_BIG_MARIA = [(13, 12, 7.5), (26, 27, 6.5), (29, 13, 4.5)]
+_BIG_CRATERS = [(11, 24, 3.2), (24, 9, 2.6), (17, 30, 2.2),
+                (30, 21, 1.8), (13, 7, 1.6)]
+for _r in range(1, 6):
+    for _dc in range(5):
+        ptile(213 + (_r - 1) * 5 + _dc, f"moon_r{_r}c{_dc}",
+              _moon_tile(40, _dc * 8, (_r - 1) * 8, _r,
+                         _BIG_MARIA, _BIG_CRATERS))
+
+_SMALL_MARIA = [(6, 5, 3.6)]
+_SMALL_CRATERS = [(5, 10, 1.9), (10, 5, 1.5)]
+for _r in range(2, 4):
+    for _dc in range(2):
+        ptile(238 + (_r - 2) * 2 + _dc, f"moon2_r{_r}c{_dc}",
+              _moon_tile(16, _dc * 8, (_r - 2) * 8, _r,
+                         _SMALL_MARIA, _SMALL_CRATERS))
 
 # ----------------------------------------------------------------
 # Attributes: bit0 of tile_attr = solid. tile_flat: 0xFF =

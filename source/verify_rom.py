@@ -94,6 +94,21 @@ def main():
           and all(t in (41, 208) for t in final0[22:]),
           f"final column 0 decodes as dark wall / dark stone family (VER 1.3; got {list(final0)})")
 
+    # --- VER 1.3.1: the satellite ---
+    check(palent(165) == (29, 30, 31), "palette 165 = moon bright (VER 1.3.1)")
+    check(palent(169) == (11, 14, 20), "palette 169 = moon deep (VER 1.3.1)")
+    town_moon = data[BANK6_OFF + 25 * 27 + 2]
+    check(213 <= town_moon <= 237,
+          f"town column 25 row 2 holds a big-moon tile (got {town_moon})")
+    field_moon = data[BANK6_OFF + 864 + 28 * 27 + 5]
+    check(field_moon == 237,
+          f"field column 28 row 5 holds big-moon tile 237 (got {field_moon})")
+    title_off = BANK6_OFF + 6048
+    check(data[title_off + 27 * 27 + 1] == 213,
+          "title map holds big-moon tile 213 at column 27 row 1")
+    check(data[title_off + 5 * 27 + 17] in (79, 80),
+          "title map holds the house A door at column 5")
+
     # --- sprite mode 3 setup ---
     code = data[:PAGE1]
     check(b"\xD3\x9C" in code, "code writes Port#4 (OUT (0x9C),A: LockExtReg unlock)")
@@ -159,7 +174,7 @@ def main():
           "game-over line is present")
     check(b"\x3E\x40" in code, "SRAM window select (LD A,0x40) is present")
     check(b"\xCD\xD5\x00" in code, "code calls GTSTCK (0x00D5) for the title joystick")
-    check(b"VER 1.3" in code, "title version string is VER 1.3")
+    check(b"VER 1.3.1" in code, "title version string is VER 1.3.1")
     check(b"\x3E\x03\x06\x05" in code, "code loads R#5 value 3 (SAT register base 0x30180, VER 1.2.1+)")
 
     # --- bosses (M8 + VER 1.2 generalisation) ---

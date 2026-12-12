@@ -5,7 +5,8 @@ Maps are column-major: each column is 27 cells (rows 0..26 cover
 screen lines 0..215; the visible height is 212). One byte per
 cell = tile id (see gen_tiles.py). The script emits:
 
-  maps_a.bin    town + field maps (bank 6)
+  maps_a.bin    town + field maps, then the title picture
+                (bank 6; VER 1.3.1)
   maps_b.bin    cave + tower + final maps (bank 7)
   map_layout.inc
                 zma include with each map's bank / offset /
@@ -75,6 +76,29 @@ AWNING_V, SIGN_V = 156, 157
 POLE_V = {17: 158, 18: 159}
 TREE_BASE = {17: 160, 18: 164, 19: 168, 21: 172}
 ROCK_FIELD_ID = {20: 176, 16: 177, 15: 178}
+# the satellite (VER 1.3.1): big moon tiles are keyed by their
+# absolute map row (sky colour), ids 213-237; the small
+# companion moon at rows 2-3, ids 238-241 (see gen_tiles.py)
+def MOON_ID(r, dc):
+    return 213 + (r - 1) * 5 + dc
+
+
+def MOON2_ID(r, dc):
+    return 238 + (r - 2) * 2 + dc
+
+
+def place_moons(a, big_c=24, small_c=4):
+    """The satellite (cols big_c..big_c+4, rows 1-5) and its
+    small companion (cols small_c..small_c+1, rows 2-3).
+    Outdoor areas use the defaults -- where the square sun
+    used to be; the title picture shifts both right/left so
+    the logo text never overprints the discs."""
+    for r in range(1, 6):
+        for dc in range(5):
+            a.set(big_c + dc, r, MOON_ID(r, dc))
+    for r in range(2, 4):
+        for dc in range(2):
+            a.set(small_c + dc, r, MOON2_ID(r, dc))
 # brick sets: (fills[3], edge_l, edge_r, bottom fills[3], bot_l, bot_r)
 BRICK_CR = ((179, 180, 181), 182, 183, (184, 185, 186), 187, 188)
 BRICK_OR = ((189, 190, 191), 192, 193, (194, 195, 196), 197, 198)
@@ -153,6 +177,7 @@ LEGACY = {
     "tower": [(0, 168), (256, 160), (320, 152), (384, 144),
               (448, 152), (512, 160), (576, 168)],
     "final": [(0, 168)],
+    "title": [(0, 168)],
 }
 
 
@@ -216,9 +241,7 @@ def build_town():
     for c in range(32):                       # high sky band
         for r in range(0, 12):
             a.set(c, r, SKY_HI)
-    for c in (25, 26, 27):                    # the sun
-        for r in (2, 3, 4):
-            a.set(c, r, SUN)
+    place_moons(a)
     # house A (cream): body cols 2-7 rows 11-20, roof row 10
     house(a, 2, 7, 11, 20, BRICK_CR)
     a.set(1, 10, ROOF_L_ID(10))
@@ -274,6 +297,7 @@ def build_field():
     for c in range(192):
         for r in range(0, 12):
             a.set(c, r, SKY_HI)
+    place_moons(a)
     # clouds (legacy positions, snapped to the grid)
     def cloud(c0, r):
         a.set(c0 + 1, r, CLOUD_B_ID[r])
@@ -425,6 +449,54 @@ BANK_A = ["town", "field"]
 BANK_B = ["cave", "tower", "final"]
 
 
+# ----------------------------------------------------------------
+# Title picture (VER 1.3.1): a tile scene in the game's own art,
+# painted by title_backdrop in main.asm. Not a playable area:
+# it lives in bank 6 after the field map and is emitted by
+# main() only. The composition keeps the VER 1.0-1.3 layout --
+# brick houses flanking the central menu, the ground line at
+# row 21 -- with the gradient sky and the satellite above.
+# ----------------------------------------------------------------
+def build_title():
+    a = Area("title", 32, SKY_HI, GRASS, SOIL, SOIL_DEEP)
+    place_moons(a, big_c=27, small_c=2)
+    # one low cloud cluster (kept clear of the logo band)
+    a.set(10, 5, CLOUD_B_ID[5])
+    a.set(11, 5, CLOUD_B_ID[5])
+    for c in range(9, 13):
+        a.set(c, 6, CLOUD_A_ID[6])
+    # house A (cream): body cols 3-8 rows 13-20, roof row 12
+    house(a, 3, 8, 13, 20, BRICK_CR)
+    a.set(2, 12, ROOF_L_ID(12))
+    for c in range(3, 9):
+        a.set(c, 12, ROOF)
+    a.set(9, 12, ROOF_R_ID(12))
+    a.set(4, 15, WALL_CR_W)
+    a.set(6, 15, WALL_CR_W)
+    a.set(5, 17, DOOR_CR_T)
+    a.set(5, 18, DOOR_CR_T)
+    a.set(5, 19, DOOR_CR_B)
+    a.set(5, 20, DOOR_CR_B)
+    # house C (orange): body cols 23-28 rows 12-20, roof row 11
+    house(a, 23, 28, 12, 20, BRICK_OR)
+    a.set(22, 11, ROOF_L_ID(11))
+    for c in range(23, 29):
+        a.set(c, 11, ROOF)
+    a.set(29, 11, ROOF_R_ID(11))
+    a.set(24, 14, WALL_OR_W)
+    a.set(27, 14, WALL_OR_W)
+    a.set(24, 17, WALL_OR_W)
+    vary(a, SOIL, SOIL_VARS)
+    vary(a, SOIL_DEEP, DEEP_VARS)
+    vary(a, GRASS, GRASS_VARS)
+    # the version stamp sits on a smooth patch of soil
+    for c in range(22, 32):
+        for r in (24, 25):
+            a.set(c, r, SOIL)
+    sky_gradient(a)
+    return a
+
+
 def main():
     # ---- validation: column tops must match the legacy terrain
     bad = 0
@@ -448,6 +520,11 @@ def main():
         with open(f"{label}.bin", "wb") as f:
             f.write(blob)
         print(f"{label}.bin = {len(blob)} bytes")
+    # the title picture rides at the end of bank 6 (maps_a)
+    title = build_title()
+    with open("maps_a.bin", "ab") as f:
+        f.write(title.bytes())
+    print(f"maps_a.bin += title map ({len(title.bytes())} bytes)")
     with open("map_layout.inc", "w") as f:
         f.write("; generated by gen_maps.py -- do not edit\n")
         off = {"maps_a": 0, "maps_b": 0}
@@ -458,6 +535,9 @@ def main():
             f.write(f"MAP_{a.name.upper()}_OFFS\tequ\t\t{off[label]}\n")
             f.write(f"MAP_{a.name.upper()}_COLS\tequ\t\t{a.cols}\n")
             off[label] += a.cols * ROWS
+        f.write(f"MAP_TITLE_BANK\tequ\t\t{bank['maps_a']}\n")
+        f.write(f"MAP_TITLE_OFFS\tequ\t\t{off['maps_a']}\n")
+        f.write(f"MAP_TITLE_COLS\tequ\t\t{title.cols}\n")
     print("map_layout.inc written")
 
 
