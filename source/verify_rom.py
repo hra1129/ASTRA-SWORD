@@ -20,6 +20,15 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROM = HERE / "astra_sword.rom"
+
+
+def sym(name):
+    """A bank-2 symbol address from data_tables.inc (data.sym)."""
+    for line in (HERE / "data_tables.inc").read_text().splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[0] == name and parts[1] == "equ":
+            return int(parts[2].rstrip("hH"), 16)
+    raise SystemExit(f"symbol {name} not found in data_tables.inc")
 BANK = 8192
 BANK2_OFF = 2 * BANK
 BANK4_OFF = 4 * BANK
@@ -63,8 +72,11 @@ def main():
     check(flat[17] == 36, "soil fill is flat palette 36")
     check(flat[48] == 64, "cave darkness is flat palette 64")
 
-    # --- VER 1.2 (G7): the EPAL palette in bank 2 at 0x8204 ---
-    pal = data[BANK2_OFF + 0x204: BANK2_OFF + 0x204 + 768]
+    # --- VER 1.2 (G7): the EPAL palette in bank 2 (VER 1.5:
+    # addressed by symbol -- the animation tables now sit
+    # between tile_flat and pal_data) ---
+    pal_off = BANK2_OFF + (sym("PAL_DATA") - 0x8000)
+    pal = data[pal_off: pal_off + 768]
     def palent(i):
         return tuple(pal[i * 3: i * 3 + 3])
     check(palent(2) == (22, 9, 4), "palette 2 = sprite soil (22,9,4)")
@@ -83,9 +95,11 @@ def main():
 
     # --- VER 1.2: maps in banks 6/7 (column-major, 27 rows) ---
     town0 = data[BANK6_OFF:BANK6_OFF + 27]
-    check(list(town0[:21]) == list(range(101, 122)) and town0[21] in (16, 211, 212)
+    check(list(town0[:11]) == list(range(101, 112)) and town0[11] == 151
+          and all(t == 182 for t in town0[12:20]) and town0[20] == 187
+          and town0[21] in (16, 211, 212)
           and all(t in (17, 18, 203, 204, 209, 210) for t in town0[22:]),
-          f"town column 0 decodes as gradient sky / grass / soil family (VER 1.3; got {list(town0)})")
+          f"town column 0 decodes as sky / the VER 1.5 west wall / grass / soil (got {list(town0)})")
     check(palent(128) == (2, 10, 25), "palette 128 = sky gradient top (VER 1.3)")
     check(palent(148) == (20, 26, 31), "palette 148 = sky gradient horizon (VER 1.3)")
     cave0 = data[BANK7_OFF:BANK7_OFF + 27]
@@ -200,7 +214,7 @@ def main():
           "game-over line is present")
     check(b"\x3E\x40" in code, "SRAM window select (LD A,0x40) is present")
     check(b"\xCD\xD5\x00" in code, "code calls GTSTCK (0x00D5) for the title joystick")
-    check(b"VER 1.4" in code, "title version string is VER 1.4")
+    check(b"VER 1.5" in code, "title version string is VER 1.5")
     check(bytes([5, 0, 216, 1, 168, 0, 100, 0, 6, 1, 88, 2, 168, 1, 0, 0]) in code,
           "chest table entries #0/#1 are adjacent (8-byte stride, VER 1.4 diag7)")
     check(b"YOU GOT " in code, "chest gold line head is present (VER 1.4)")
@@ -252,6 +266,62 @@ def main():
           "shop denial line is present")
     shop_row = bytes([0x00, 0x00, 0xCC, 0xCC, 0xCC, 0xCC, 0x0F, 0xF0])
     check(shop_row in code, "shopkeeper tile face/hammer row bytes are present")
+
+    # --- VER 1.5: background animation ---
+    aft = BANK2_OFF + (sym("ANIM_FAST_TABLE") - 0x8000)
+    check(data[aft:aft + 9] == bytes([27, 37, 38, 39, 28, 42, 43, 44, 0xFF]),
+          "anim fast table (water surface / waterfall phases) is present")
+    ast = BANK2_OFF + (sym("ANIM_SLOW_TABLE") - 0x8000)
+    check(data[ast:ast + 21] == bytes([160, 22, 161, 23, 164, 29, 165, 30,
+                                        168, 31, 169, 34, 172, 35, 173, 36,
+                                        19, 45, 20, 46, 0xFF]),
+          "anim slow table (leaves / flower phases) is present")
+    check(attr[45] & 1 == 1 and attr[46] & 1 == 1,
+          "flower sway tiles 45/46 are solid (surface tiles)")
+    check(attr[37] & 1 == 0 and attr[200] & 1 == 0 and attr[249] & 1 == 0,
+          "water phase / descending path / palisade tiles are non-solid")
+
+    def tileline(t, l):
+        off = BANK4_OFF + ((t // 32) * 8 + l) * 256 + (t % 32) * 8
+        return data[off:off + 8]
+    check(tileline(37, 3) != tileline(27, 3),
+          "water surface phase 1 sparkle row differs from the base tile")
+    check(tileline(42, 0) != tileline(28, 0),
+          "waterfall phase 1 top row differs from the base tile")
+    check(tileline(22, 1) != tileline(160, 1),
+          "leaves sway variant differs from the base canopy tile")
+
+    # --- VER 1.5: dead ends and path directions ---
+    cavea_last = data[BANK8_OFF + 63 * 27: BANK8_OFF + 64 * 27]
+    check(all(t == 49 for t in cavea_last[2:21]),
+          "cavea east end is a rock wall face (tile 49)")
+    caveb_last = data[caveb_off + 79 * 27: caveb_off + 80 * 27]
+    check(all(t == 49 for t in caveb_last[2:21]),
+          "caveb east end is a rock wall face (tile 49)")
+    cavec_off = BANK8_OFF + 3888
+    cavec_last = data[cavec_off + 63 * 27: cavec_off + 64 * 27]
+    check(all(t == 49 for t in cavec_last[2:21]),
+          "cavec east end is a rock wall face (tile 49)")
+    hill_off = BANK8_OFF + 5616
+    hill43 = data[hill_off + 43 * 27: hill_off + 44 * 27]
+    check(hill43[19] == 253 and hill43[20] == 199,
+          "hill east end carries the palisade (tiles 253/199)")
+    hill2 = data[hill_off + 2 * 27: hill_off + 3 * 27]
+    check(hill2[22] == 200 and hill2[23] == 201,
+          "hill entry path descends toward the viewer (tiles 200/201)")
+    valley_off = BANK8_OFF + 6804
+    valley42 = data[valley_off + 42 * 27: valley_off + 43 * 27]
+    check(valley42[17] == 249 and valley42[18] == 252,
+          "valley east end carries the palisade (tiles 249/252)")
+    valley2 = data[valley_off + 2 * 27: valley_off + 3 * 27]
+    check(valley2[17] == 245 and valley2[18] == 244,
+          "valley entry path climbs away (tiles 245/244)")
+    check(data[BANK6_OFF + 864 + 143 * 27 + 20] == 200
+          and data[BANK6_OFF + 864 + 143 * 27 + 21] == 201,
+          "field path 2 steps descend toward the viewer (tiles 200/201)")
+    check(bytes([16, 16, 16, 15, 15, 15, 14, 14, 14, 13, 13, 13,
+                 12, 12, 12, 11]) in code,
+          "warp magnification profile is present in code")
     print("all structural checks passed")
 
 

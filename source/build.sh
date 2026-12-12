@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the ASTRA SWORD VER 1.4 ROM (ASCII8, 512 KiB).
+# Build the ASTRA SWORD VER 1.5 ROM (ASCII8, 512 KiB).
 # zma requires relative path arguments and must run in the source directory.
 set -e
 cd "$(dirname "$0")"

@@ -50,6 +50,30 @@ WATER_S, WATER_F = 27, 28
 DOOR_D, DOOR_T = 67, 68
 PATH_W19, PATH_F18, PATH_W18, PATH_F17 = 242, 243, 244, 245
 SIGN19, SIGN18, SIGN20 = 246, 247, 248
+# VER 1.5 tiles: descending path steps and the palisade
+PATH_DESC0, PATH_DESC1 = 200, 201
+FENCE_TOP_ID = {17: 249, 18: 251, 19: 253, 20: 255}
+FENCE_BOT_ID = {17: 250, 18: 252, 19: 254, 20: 199}
+
+
+def palisade(a, c):
+    """VER 1.5: a wooden palisade two rows tall standing on
+    the surface of column c -- the unmistakable end of an
+    outdoor dead end. Background only (non-solid), so the
+    column top is unchanged."""
+    sr = a.surf_row(c)
+    a.set(c, sr - 2, FENCE_TOP_ID[sr - 2])
+    a.set(c, sr - 1, FENCE_BOT_ID[sr - 1])
+
+
+def rock_wall(a):
+    """VER 1.5: fill the last two columns of a cave area
+    with rock face from below the ceiling to the surface --
+    a dead end nobody can mistake for a passage."""
+    for c in (a.cols - 2, a.cols - 1):
+        sr = a.surf_row(c)
+        for r in range(2, sr):
+            a.set(c, r, CEIL_ROCK)
 
 # VER 1.3 tiles (see gen_tiles.py)
 def GRAD(r):
@@ -260,6 +284,15 @@ def build_town():
         for r in range(0, 12):
             a.set(c, r, SKY_HI)
     place_moons(a)
+    # VER 1.5: the town's west wall at cols 0-1 (brick, with
+    # a roof cap) -- the world clearly ends here.
+    a.set(0, 11, ROOF_L_ID(11))
+    a.set(1, 11, ROOF_R_ID(11))
+    for r in range(12, 20):
+        a.set(0, r, BRICK_CR[1])
+        a.set(1, r, BRICK_CR[2])
+    a.set(0, 20, BRICK_CR[4])
+    a.set(1, 20, BRICK_CR[5])
     # house A (cream): body cols 2-7 rows 11-20, roof row 10
     house(a, 2, 7, 11, 20, BRICK_CR)
     a.set(1, 10, ROOF_L_ID(10))
@@ -380,8 +413,12 @@ def build_field():
     a.set(60, 19, SIGN19)
     for c in (142, 143, 144):
         a.set(c, a.surf_row(c), PATH_S)
-    a.set(143, 18, PATH_W18)
-    a.set(143, 17, PATH_F17)
+    # VER 1.5: path 2 leads DOWN toward the viewer, so its
+    # steps descend over the soil in front of the path
+    # (widening as they come) instead of climbing away --
+    # the picture now matches the DOWN key.
+    a.set(143, 20, PATH_DESC0)
+    a.set(143, 21, PATH_DESC1)
     a.set(145, 18, SIGN18)
     return a
 
@@ -462,6 +499,7 @@ def build_cavea():
         a.set(c, a.surf_row(c) - 1, t)
     a.set(8, a.surf_row(8) - 1, CRYSTAL_B)
     a.set(50, a.surf_row(50) - 1, STALAG)
+    rock_wall(a)              # VER 1.5: dead-end rock face
     vary(a, ROCK_F, ROCK_VARS)
     return a
 
@@ -489,6 +527,7 @@ def build_caveb():
         a.set(40, r, WATER_F)
     a.set(70, a.surf_row(70) - 1, CRYSTAL_A)
     a.set(20, a.surf_row(20) - 1, STALAG)
+    rock_wall(a)              # VER 1.5: dead-end rock face
     vary(a, ROCK_F, ROCK_VARS)
     return a
 
@@ -520,6 +559,7 @@ def build_cavec():
     stub(44, 3)
     for c in (48, 49, 50):    # a toppled column on the floor
         a.set(c, a.surf_row(c) - 1, BEAM)
+    rock_wall(a)              # VER 1.5: dead-end rock face
     vary(a, ROCK_F, ROCK_VARS)
     return a
 
@@ -555,6 +595,13 @@ def build_hill():
     for c in (1, 2, 3):
         a.set(c, a.surf_row(c), PATH_S)
     a.set(0, 20, SIGN20)
+    # VER 1.5: the way back is DOWN toward the viewer, so
+    # the entry path gets descending steps over the soil.
+    a.set(2, 22, PATH_DESC0)
+    a.set(2, 23, PATH_DESC1)
+    # VER 1.5: the summit plateau ends at a palisade.
+    palisade(a, 42)
+    palisade(a, 43)
     return a
 
 
@@ -582,6 +629,14 @@ def build_valley():
     for c in (1, 2, 3):
         a.set(c, a.surf_row(c), PATH_S)
     a.set(0, 18, SIGN18)
+    # VER 1.5: the way back is UP away from the viewer, so
+    # the entry path gets climbing steps (the field path-2
+    # tiles, keyed to the same sky rows).
+    a.set(2, 18, PATH_W18)
+    a.set(2, 17, PATH_F17)
+    # VER 1.5: the east rise ends at a palisade.
+    palisade(a, 42)
+    palisade(a, 43)
     return a
 
 

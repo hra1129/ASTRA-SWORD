@@ -169,6 +169,27 @@ WK_WARP			:= 0xC169		; pending warp (warp_table index + 1)
 WK_CHEST_STR	:= 0xC170		; composed chest message text (24 bytes)
 WK_FLAP_BASE	:= 0xC3A0		; flappy base ranges: 8 slots x (min, max)
 
+; VER 1.5: feel / presentation state (SPEC2 section 14).
+WK_KB_T			:= 0xC16B		; knockback frames remaining after a hit
+WK_KB_DIR		:= 0xC16C		; knockback direction (0 = right, 1 = left,
+								; same convention as WK_FACING)
+WK_DMG_X		:= 0xC16D		; world X anchor of the damage source
+								; (u16; set by every apply_damage caller)
+WK_WARP_ANIM	:= 0xC16F		; field-path warp animation frames left
+								; (0 = not animating)
+WK_WARP_KEY		:= 0xC093		; key of the pending warp (0 = UP / away,
+								; 1 = DOWN / toward); set by try_warp
+WK_WARP_MG		:= 0xC396		; player magnification during the warp
+								; animation (mode 3 MGX / MGY value)
+WK_ANIM_PH		:= 0xC395		; last background-animation phase key
+WK_ANIM_END		:= 0xC39A		; last ring column of the animator scan
+WK_ANIM_TMP		:= 0xC39B		; animator / warp-emit scratch byte
+WK_ANIM_TGT		:= 0xC800		; per-tile animation targets (256 bytes:
+								; 0 = static, else the tile to copy
+								; over cells showing the index tile;
+								; at phase 0 the target is the base
+								; tile itself, which restores it)
+
 WK_SHOP_ITEM	:= 0xC070		; M9: shop cursor (0 = sword, 1 = herb)
 WK_SHOP_DENY	:= 0xC071		; M9: 1 = the "NOT ENOUGH GOLD." line is up
 WK_TINT			:= 0xC072		; M9: sword tint target colour
@@ -308,6 +329,14 @@ HP_MAX			:= 16			; player HP (also the start value)
 DMG_PER_HIT		:= 2			; HP lost per enemy contact
 ATK_FRAMES		:= 14			; sword swing length in frames
 INV_FRAMES		:= 60			; invincibility after a hit (1 second)
+; VER 1.5 constants
+KB_FRAMES		:= 6			; knockback length in frames
+KB_SPEED		:= 2			; knockback speed: try_move calls per
+								; frame (2 dots each = 4 dots/frame)
+WARP_ANIM_FRAMES := 30			; field-path warp animation length
+PATH_WARP_FIRST	:= 7			; WK_WARP value of the first field-path
+								; entry (warp_table entries 0-5 are the
+								; cave doors, 6-9 the field paths)
 GOLD_MAX		:= 9999
 ENEMY_MAX		:= 8			; enemy slots (planes 2-9); per-area
 								; counts live in the placement tables
@@ -475,7 +504,10 @@ SPT3_HI			:= 2			; 0x28000 >> 16
 ; worked; the dual write keeps every known fetch model
 ; correct.
 VRAM_SAT3B		:= 0x0180		; low half of 0x30180 (second copy)
-PAL_DATA_ADDR	:= 0x8204		; bank 2: 256-entry EPAL palette (768 B)
+; (VER 1.5: the palette address is no longer a constant --
+; the animation tables now sit between tile_flat and
+; pal_data in bank 2, so the palette is referenced by its
+; data.sym symbol, like msg_font.)
 
 		org			0x4000
 		rom_header	entry_point
@@ -578,12 +610,20 @@ main_loop:
 		ld			a, [WK_BOSS_ACT]
 		cp			a, 2
 		jr			z, main_boss_only
+		; VER 1.5: during the field-path warp animation the
+		; world freezes and only the animation advances
+		ld			a, [WK_WARP_ANIM]
+		or			a, a
+		jr			nz, main_warp_anim
 		call		update_player
 		call		update_enemies
 		call		update_boss
 		jr			main_sound
 	main_boss_only:
 		call		update_boss
+		jr			main_sound
+	main_warp_anim:
+		call		update_warp_anim
 		jr			main_sound
 	main_ending:
 		call		update_ending
@@ -600,6 +640,7 @@ main_loop:
 		jr			nz, main_frame	; title / ending: own sprites, no camera
 		call		update_sprite
 		call		update_camera
+		call		update_tile_anim	; VER 1.5: background animation
 	main_frame:
 		ld			a, [WK_FRAME]
 		inc			a
@@ -796,7 +837,7 @@ init_screen::
 		xor			a, a
 		ld			b, 16
 		call		vdp_wreg
-		ld			hl, PAL_DATA_ADDR
+		ld			hl, pal_data
 		ld			b, 3			; 3 chunks of 256 bytes
 	is_pal:
 		push		bc
@@ -907,15 +948,15 @@ draw_chunk::
 		endscope
 
 ; -----------------------------------------------------------------------------
-;	Paint one map column into the ring.
-;	in)  WK_COLIDX = map column, WK_T2 = ring DX (byte),
-;	     WK_SL_PAGE = ring page (0/1). DY = row * 8 (+256 on
-;	     page 1). Scratch: WK_T1 (cell cursor), WK_R_RY (row),
-;	     WK_R_COL (tile id), WK_R_RH (flat colour).
+;	Fetch one map column into WK_COLBUF.
+;	in)  WK_COLIDX = map column. Clobbers A, BC, DE, HL.
+;	The map bank is switched into the page-2 window for the
+;	copy and bank 2 is restored, as the rest of the engine
+;	expects it there. Shared by draw_column and the VER 1.5
+;	background animator.
 ; -----------------------------------------------------------------------------
-		scope		sc_draw_column
-draw_column::
-		; --- fetch the column into WK_COLBUF ---
+		scope		sc_fetch_column
+fetch_column::
 		ld			a, [WK_COLIDX]
 		ld			l, a
 		ld			h, 0
@@ -938,6 +979,93 @@ draw_column::
 		ldir
 		ld			a, 2
 		ld			[0x7000], a		; data bank back in the window
+		ret
+		endscope
+
+; -----------------------------------------------------------------------------
+;	Copy one tile cell from the sheet into the ring (HMMM).
+;	in)  WK_R_COL = tile id, WK_T2 = ring DX (byte),
+;	     WK_SL_PAGE = ring page (0/1), WK_R_RY = row.
+;	Clobbers A, BC, HL and WK_CMDBUF. Shared by draw_column
+;	and the VER 1.5 background animator.
+; -----------------------------------------------------------------------------
+		scope		sc_copy_tile_cell
+copy_tile_cell::
+		; HMMM one cell from the sheet (R#32..):
+		; SX = (tile & 31) * 8, SY = 512 + (tile >> 5) * 8
+		ld			hl, WK_CMDBUF
+		ld			a, [WK_R_COL]
+		and			a, 0x1F
+		add			a, a
+		add			a, a
+		add			a, a
+		ld			[hl], a			; SX low
+		inc			hl
+		xor			a, a
+		ld			[hl], a			; SX high
+		inc			hl
+		ld			a, [WK_R_COL]
+		and			a, 0xE0
+		rrca
+		rrca					; (tile >> 5) * 8 (block bits 7-5
+								; shifted onto bits 5-3)
+		ld			[hl], a			; SY low
+		inc			hl
+		ld			a, 2
+		ld			[hl], a			; SY high (page 2 -> +512)
+		inc			hl
+		ld			a, [WK_T2]
+		ld			[hl], a			; DX low
+		inc			hl
+		xor			a, a
+		ld			[hl], a			; DX high
+		inc			hl
+		ld			a, [WK_R_RY]
+		add			a, a
+		add			a, a
+		add			a, a
+		ld			[hl], a			; DY low = row * 8
+		inc			hl
+		ld			a, [WK_SL_PAGE]
+		ld			[hl], a			; DY high = page
+		inc			hl
+		ld			a, 8
+		ld			[hl], a			; NX low
+		inc			hl
+		xor			a, a
+		ld			[hl], a			; NX high
+		inc			hl
+		ld			a, 8
+		ld			[hl], a			; NY low
+		inc			hl
+		xor			a, a
+		ld			[hl], a			; NY high
+		inc			hl
+		ld			[hl], a			; (CMR unused)
+		inc			hl
+		ld			[hl], a			; ARG = 0
+		inc			hl
+		ld			a, 0x90
+		ld			[hl], a			; CMD = HMMM
+		ld			a, 32
+		ld			b, 17
+		call		vdp_wreg		; R#17 = 32 (auto-increment)
+		ld			hl, WK_CMDBUF
+		ld			bc, (15 << 8) | IO_VDP_PORT3
+		otir
+		jp			wait_cmd
+		endscope
+
+; -----------------------------------------------------------------------------
+;	Paint one map column into the ring.
+;	in)  WK_COLIDX = map column, WK_T2 = ring DX (byte),
+;	     WK_SL_PAGE = ring page (0/1). DY = row * 8 (+256 on
+;	     page 1). Scratch: WK_T1 (cell cursor), WK_R_RY (row),
+;	     WK_R_COL (tile id), WK_R_RH (flat colour).
+; -----------------------------------------------------------------------------
+		scope		sc_draw_column
+draw_column::
+		call		fetch_column
 		; --- paint the cells, row 0 at the top ---
 		ld			hl, WK_COLBUF
 		ld			[WK_T1], hl		; cell cursor
@@ -1038,69 +1166,7 @@ draw_column::
 		jp			nz, dcol_row
 		ret
 	dcol_pat:
-		; HMMM one cell from the sheet (R#32..):
-		; SX = (tile & 31) * 8, SY = 512 + (tile >> 5) * 8
-		ld			hl, WK_CMDBUF
-		ld			a, [WK_R_COL]
-		and			a, 0x1F
-		add			a, a
-		add			a, a
-		add			a, a
-		ld			[hl], a			; SX low
-		inc			hl
-		xor			a, a
-		ld			[hl], a			; SX high
-		inc			hl
-		ld			a, [WK_R_COL]
-		and			a, 0xE0
-		rrca
-		rrca					; (tile >> 5) * 8 (block bits 7-5
-								; shifted onto bits 5-3)
-		ld			[hl], a			; SY low
-		inc			hl
-		ld			a, 2
-		ld			[hl], a			; SY high (page 2 -> +512)
-		inc			hl
-		ld			a, [WK_T2]
-		ld			[hl], a			; DX low
-		inc			hl
-		xor			a, a
-		ld			[hl], a			; DX high
-		inc			hl
-		ld			a, [WK_R_RY]
-		add			a, a
-		add			a, a
-		add			a, a
-		ld			[hl], a			; DY low = row * 8
-		inc			hl
-		ld			a, [WK_SL_PAGE]
-		ld			[hl], a			; DY high = page
-		inc			hl
-		ld			a, 8
-		ld			[hl], a			; NX low
-		inc			hl
-		xor			a, a
-		ld			[hl], a			; NX high
-		inc			hl
-		ld			a, 8
-		ld			[hl], a			; NY low
-		inc			hl
-		xor			a, a
-		ld			[hl], a			; NY high
-		inc			hl
-		ld			[hl], a			; (CMR unused)
-		inc			hl
-		ld			[hl], a			; ARG = 0
-		inc			hl
-		ld			a, 0x90
-		ld			[hl], a			; CMD = HMMM
-		ld			a, 32
-		ld			b, 17
-		call		vdp_wreg		; R#17 = 32 (auto-increment)
-		ld			hl, WK_CMDBUF
-		ld			bc, (15 << 8) | IO_VDP_PORT3
-		otir
-		call		wait_cmd
+		call		copy_tile_cell
 		; advance one cell
 		ld			hl, [WK_T1]
 		inc			hl
@@ -1113,6 +1179,194 @@ draw_column::
 		ret
 		endscope
 
+
+; -----------------------------------------------------------------------------
+;	VER 1.5: background tile animation. The maps hold the
+;	base tiles only; when the animation phase advances, the
+;	phase variant of every animated tile is re-copied over
+;	the matching cells of the scroll ring's valid range, so
+;	water flows, waterfalls fall and the tree canopies sway
+;	while the world is on screen. Two families (bank 2
+;	tables from gen_tiles.py): the fast family (water
+;	surface / waterfall) steps every 8 frames through 4
+;	phases, the slow family (leaves / flowers) every 16
+;	frames through 2. WK_ANIM_TGT[tile] is rebuilt on every
+;	phase change: 0 = static, else the variant tile id.
+;	The scan runs after update_camera, so cells the camera
+;	maintenance just painted in base form are corrected in
+;	the same frame; a cell copy is a single 8x8 HMMM, far
+;	too small to tear visibly, and it lands on at most a
+;	few dozen cells once per 8 frames.
+; -----------------------------------------------------------------------------
+		scope		sc_anim_rebuild
+anim_rebuild::
+		ld			hl, WK_ANIM_TGT
+		ld			de, WK_ANIM_TGT + 1
+		ld			bc, 255
+		xor			a, a
+		ld			[hl], a
+		ldir
+		; fast family: entries of (base, p1, p2, p3)
+		ld			hl, anim_fast_table
+		ld			[WK_T2], hl
+	arb_f:
+		ld			hl, [WK_T2]
+		ld			a, [hl]
+		cp			a, 0xFF
+		jr			z, arb_s
+		ld			e, a			; E = base tile
+		ld			a, [WK_ANIM_PH]
+		and			a, 0x03		; fast phase
+		ld			c, a
+		ld			b, 0
+		add			hl, bc		; HL = &entry[phase]
+		ld			a, [hl]		; variant (the base itself at phase 0:
+						; storing it makes the copy pass
+						; restore the base pattern)
+	arb_f_set:
+		ld			l, e
+		ld			h, 0
+		ld			de, WK_ANIM_TGT
+		add			hl, de
+		ld			[hl], a
+		ld			hl, [WK_T2]
+		ld			de, 4
+		add			hl, de
+		ld			[WK_T2], hl
+		jr			arb_f
+	arb_s:
+		; slow family: entries of (base, p1)
+		ld			hl, anim_slow_table
+		ld			[WK_T2], hl
+	arb_s_loop:
+		ld			hl, [WK_T2]
+		ld			a, [hl]
+		cp			a, 0xFF
+		ret			z
+		ld			e, a			; E = base tile
+		inc			hl
+		ld			c, [hl]		; C = phase-1 variant
+		ld			a, [WK_ANIM_PH]
+		and			a, 0x04		; slow phase bit
+		jr			nz, arb_s_on
+		ld			a, e		; phase 0: the base tile itself
+						; (the copy pass restores it)
+		jr			arb_s_set
+	arb_s_on:
+		ld			a, c
+	arb_s_set:
+		ld			l, e
+		ld			h, 0
+		ld			de, WK_ANIM_TGT
+		add			hl, de
+		ld			[hl], a
+		ld			hl, [WK_T2]
+		inc			hl
+		inc			hl
+		ld			[WK_T2], hl
+		jr			arb_s_loop
+		endscope
+
+		scope		sc_update_tile_anim
+update_tile_anim::
+		; phase key = fast | (slow << 2), with
+		; fast = (WK_FRAME >> 3) & 3, slow = (WK_FRAME >> 4) & 1
+		ld			a, [WK_FRAME]
+		rrca
+		rrca
+		rrca
+		and			a, 0x1F		; A = v = (WK_FRAME >> 3) & 31
+		ld			c, a
+		and			a, 0x03
+		ld			b, a			; B = fast phase
+		ld			a, c
+		and			a, 0x02
+		add			a, a		; the slow bit, moved to bit 2
+		or			a, b
+		ld			b, a			; B = phase key
+		ld			a, [WK_ANIM_PH]
+		cp			a, b
+		ret			z			; no phase change: nothing to do
+		ld			a, b
+		ld			[WK_ANIM_PH], a
+		call		anim_rebuild
+		; scan the ring's valid columns
+		ld			hl, [WK_RING_FROM]
+		ld			de, [WK_RING_TO]
+		or			a, a
+		sbc			hl, de
+		ret			z			; empty range (never in practice)
+		ld			hl, [WK_RING_FROM]
+		srl			h
+		rr			l
+		srl			h
+		rr			l
+		srl			h
+		rr			l				; HL = first column
+		ld			a, l
+		ld			[WK_COLIDX], a
+		ld			hl, [WK_RING_TO]
+		dec			hl
+		srl			h
+		rr			l
+		srl			h
+		rr			l
+		srl			h
+		rr			l				; HL = last column
+		ld			a, l
+		ld			[WK_ANIM_END], a
+	uta_col:
+		call		fetch_column
+		; ring position of this column: p = (col * 8) mod 512
+		ld			a, [WK_COLIDX]
+		and			a, 0x20
+		rrca
+		rrca
+		rrca
+		rrca
+		rrca					; page = (col >> 5) & 1
+		ld			[WK_SL_PAGE], a
+		ld			a, [WK_COLIDX]
+		and			a, 0x1F
+		add			a, a
+		add			a, a
+		add			a, a		; DX = (col & 31) * 8
+		ld			[WK_T2], a
+		ld			hl, WK_COLBUF
+		ld			[WK_T1], hl
+		xor			a, a
+		ld			[WK_R_RY], a
+	uta_row:
+		ld			hl, [WK_T1]
+		ld			a, [hl]
+		ld			e, a
+		ld			d, 0
+		ld			hl, WK_ANIM_TGT
+		add			hl, de
+		ld			a, [hl]
+		or			a, a
+		jr			z, uta_next
+		ld			[WK_R_COL], a
+		call		copy_tile_cell
+	uta_next:
+		ld			hl, [WK_T1]
+		inc			hl
+		ld			[WK_T1], hl
+		ld			a, [WK_R_RY]
+		inc			a
+		ld			[WK_R_RY], a
+		cp			a, MAP_ROWS
+		jr			nz, uta_row
+		ld			a, [WK_COLIDX]
+		ld			b, a
+		ld			a, [WK_ANIM_END]
+		cp			a, b
+		ret			z
+		ld			a, b
+		inc			a
+		ld			[WK_COLIDX], a
+		jr			uta_col
+		endscope
 
 ; -----------------------------------------------------------------------------
 ;	Apply the hardware scroll registers from WK_CAMX.
@@ -2559,6 +2813,14 @@ overlap_y16::
 ;	player back to the town entrance with full HP; gold is kept
 ;	(demo-friendly rule, see SPEC M4). Otherwise a short hop and
 ;	INV_FRAMES of invincibility prevent instant re-hits.
+;	VER 1.5: the hop gains a horizontal knockback -- the player
+;	is pushed away from the damage source (whose world X anchor
+;	the caller stored in WK_DMG_X) for KB_FRAMES frames at
+;	KB_SPEED dots per frame, applied in update_player through
+;	the ordinary move routines, so terrain, boxes and the boss
+;	arena seal all clamp it as usual. A centred hit (the source
+;	anchor equals the player's X) pushes backward, away from
+;	the way the player faces.
 ; -----------------------------------------------------------------------------
 		scope		sc_apply_damage
 apply_damage::
@@ -2571,8 +2833,26 @@ apply_damage::
 		ld			[WK_HP], a
 		ld			a, INV_FRAMES
 		ld			[WK_INV_T], a
-		; small hop (no horizontal knockback: a sideways push
-		; could shove the player into a building box)
+		; VER 1.5: knockback direction, away from the source
+		ld			hl, [WK_PLAYER_X]
+		ld			de, [WK_DMG_X]
+		or			a, a
+		sbc			hl, de
+		jr			z, ad_kb_back	; centred: push backward
+		jr			c, ad_kb_left	; player left of the source
+		xor			a, a		; player right of it: knock right
+		jr			ad_kb_set
+	ad_kb_left:
+		ld			a, 1
+		jr			ad_kb_set
+	ad_kb_back:
+		ld			a, [WK_FACING]
+		xor			a, 1		; the side opposite the facing
+	ad_kb_set:
+		ld			[WK_KB_DIR], a
+		ld			a, KB_FRAMES
+		ld			[WK_KB_T], a
+		; small hop (M4)
 		ld			a, -5
 		ld			[WK_PLAYER_VY], a
 		xor			a, a
@@ -3072,6 +3352,9 @@ update_enemies::
 		ld			a, [ix + 2]
 		call		overlap_y16
 		jr			nc, ue_next
+		ld			e, [ix + 0]
+		ld			d, [ix + 1]
+		ld			[WK_DMG_X], de	; VER 1.5: knockback source
 		call		apply_damage
 	ue_next:
 		ld			a, [WK_EN_I]
@@ -3872,6 +4155,7 @@ update_waves::
 		ld			a, [WK_WAVEA_Y]
 		call		overlap_y16
 		jr			nc, uwave_b
+		ld			[WK_DMG_X], hl	; VER 1.5: HL = the wave's X
 		call		apply_damage
 		jr			uwave_b
 	uwa_off:
@@ -3918,6 +4202,7 @@ update_waves::
 		ld			a, [WK_WAVEB_Y]
 		call		overlap_y16
 		ret			nc
+		ld			[WK_DMG_X], hl	; VER 1.5: HL = the wave's X
 		call		apply_damage
 		ret
 	uwb_off:
@@ -4005,7 +4290,8 @@ update_boss::
 	ub_cast_end:
 		ld			a, [WK_BOSS_T]
 		or			a, a
-		jr			nz, ub_hits
+		jp			nz, ub_hits	; (jp: VER 1.5 code growth pushed
+								; ub_hits out of jr range)
 		ld			a, 3
 		ld			[WK_BOSS_STATE], a	; rest
 		call		boss_is_ph2
@@ -4037,6 +4323,10 @@ update_boss::
 		call		boss_slash_box
 		call		boss_box_hit
 		jr			nc, ub_swing_t
+		ld			hl, [WK_BOSS_X]
+		ld			de, 8
+		add			hl, de		; the boss body's anchor
+		ld			[WK_DMG_X], hl	; VER 1.5: knockback source
 		call		apply_damage
 	ub_swing_t:
 		ld			a, [WK_BOSS_T]
@@ -4069,6 +4359,10 @@ update_boss::
 		jr			nz, ub_sword
 		call		boss_body_hit
 		jr			nc, ub_sword
+		ld			hl, [WK_BOSS_X]
+		ld			de, 8
+		add			hl, de		; the boss body's anchor
+		ld			[WK_DMG_X], hl	; VER 1.5: knockback source
 		call		apply_damage
 	ub_sword:
 		; the player's sword against the boss
@@ -4952,21 +5246,57 @@ update_player::
 		call		try_warp
 	warp_dn_done:
 
-		; --- sword attack (M4) ---
-		; The swing lasts ATK_FRAMES frames. While it runs,
-		; walking and turning are locked (jumping stays free),
-		; which keeps the sword box on the side it started on.
+		; --- knockback (VER 1.5): while WK_KB_T runs, the
+		; push overrides directional input. The move goes
+		; through try_move_*, so terrain, boxes and the boss
+		; arena seal clamp it exactly as they clamp walking.
+		ld			a, [WK_KB_T]
+		or			a, a
+		jr			z, kb_done
+		dec			a
+		ld			[WK_KB_T], a
+		ld			a, [WK_KB_DIR]
+		or			a, a
+		jr			nz, kb_left
+		ld			b, KB_SPEED
+	kb_right:
+		push		bc
+		call		try_move_right
+		pop			bc
+		djnz		kb_right
+		jr			check_jump
+	kb_left:
+		ld			b, KB_SPEED
+	kb_left_loop:
+		push		bc
+		call		try_move_left
+		pop			bc
+		djnz		kb_left_loop
+		jr			check_jump
+	kb_done:
+
+		; --- sword attack (M4; VER 1.5: movement allowed) ---
+		; The swing lasts ATK_FRAMES frames. VER 1.5: the
+		; player may walk while swinging (a held direction
+		; moves at the normal speed), but the facing is
+		; locked for the swing's duration: the sword box is
+		; defined on the facing side, and turning mid-swing
+		; would teleport it across the player. Jumping stays
+		; free, as before.
 		ld			a, [WK_ATK_T]
 		or			a, a
 		jr			z, atk_trigger
 		dec			a
 		ld			[WK_ATK_T], a
-		jr			nz, check_jump	; mid-swing: movement locked
+		jr			nz, move_input	; mid-swing: walk, no turning
+		; the swing expired this frame: fall into the trigger
+		; check, so a held key starts the next swing at once
+		; (the M4 timing is unchanged)
 	atk_trigger:
 		; M6: no swing from the still-held title confirm key
 		ld			a, [WK_INHIBIT]
 		or			a, a
-		jr			nz, atk_ready
+		jr			nz, move_normal
 		; X key (row 5, bit5, 0 = pressed)
 		ld			a, [WK_KEYS5]
 		bit			5, a
@@ -4980,15 +5310,15 @@ update_player::
 		ld			a, 4
 		call		GTTRIG
 		or			a, a
-		jr			z, atk_ready
+		jr			z, move_normal
 	atk_start:
 		ld			a, ATK_FRAMES
 		ld			[WK_ATK_T], a
 		ld			a, SE_SWING
 		call		se_start
-		jr			check_jump		; the swing starts out locked
-	atk_ready:
+		jr			move_input		; the first swing frame may walk too
 
+	move_normal:
 		; LEFT: face left (RVX) and try to move
 		ld			a, [WK_KEYS]
 		bit			4, a
@@ -5003,6 +5333,19 @@ update_player::
 		jr			nz, check_jump
 		xor			a, a
 		ld			[WK_FACING], a
+		call		try_move_right
+		jr			check_jump
+
+	move_input:
+		; LEFT / RIGHT while swinging: move, never turn
+		ld			a, [WK_KEYS]
+		bit			4, a
+		jr			nz, mi_right
+		call		try_move_left
+	mi_right:
+		ld			a, [WK_KEYS]
+		bit			7, a
+		jr			nz, check_jump
 		call		try_move_right
 
 	check_jump:
@@ -5037,6 +5380,16 @@ update_player::
 		ld			a, [WK_WARP]
 		or			a, a
 		ret			z
+		; VER 1.5: a field path (WK_WARP >= PATH_WARP_FIRST)
+		; first plays the walk-away / walk-toward animation;
+		; update_warp_anim performs the warp when it ends.
+		; Cave doors switch at once, as before.
+		cp			a, PATH_WARP_FIRST
+		jr			c, up_warp_now
+		ld			a, WARP_ANIM_FRAMES
+		ld			[WK_WARP_ANIM], a
+		ret
+	up_warp_now:
 		jp			do_warp
 	up_exit:
 		jp			do_transition
@@ -5089,6 +5442,7 @@ do_transition::
 		xor			a, a
 		ld			[WK_PLAYER_VY], a
 		ld			[WK_ATK_T], a
+		ld			[WK_KB_T], a	; VER 1.5: knockback ends at a switch
 		ld			[WK_EXIT], a
 		ld			a, 1
 		ld			[WK_ON_GROUND], a
@@ -5152,6 +5506,8 @@ try_warp::
 		ld			a, c
 		inc			a
 		ld			[WK_WARP], a
+		ld			a, [WK_T1]	; VER 1.5: remember the key (the
+		ld			[WK_WARP_KEY], a	; warp animation's direction)
 		ret
 	tw_next:
 		ld			hl, [WK_T2]
@@ -5214,11 +5570,40 @@ do_warp::
 		xor			a, a
 		ld			[WK_PLAYER_VY], a
 		ld			[WK_ATK_T], a
+		ld			[WK_KB_T], a	; VER 1.5: knockback ends at a switch
 		ld			[WK_WARP], a
 		ld			a, 1
 		ld			[WK_ON_GROUND], a
 		jp			reset_ring_current
 		endscope
+
+; -----------------------------------------------------------------------------
+;	VER 1.5: advance the field-path warp animation. The
+;	scaling itself is computed in update_sprite from
+;	WK_WARP_ANIM / WK_WARP_KEY (see warp_mg_table); this
+;	routine only counts the frames down and performs the
+;	pending warp (WK_WARP) when they run out.
+; -----------------------------------------------------------------------------
+		scope		sc_update_warp_anim
+update_warp_anim::
+		ld			a, [WK_WARP_ANIM]
+		dec			a
+		ld			[WK_WARP_ANIM], a
+		ret			nz
+		jp			do_warp
+		endscope
+
+; Warp animation profile, indexed by "distance" i
+; (0 = near the viewer, 30 = far away): the mode 3
+; magnification and the vertical drift. Walking away
+; (UP key) runs i from 0 to 30, walking toward the
+; viewer (DOWN key) from 30 to 0.
+warp_mg_table::
+		defb		16, 16, 16, 15, 15, 15, 14, 14, 14, 13, 13, 13, 12, 12, 12, 11
+		defb		11, 11, 10, 10, 10, 9, 9, 9, 8, 8, 8, 7, 7, 7, 6
+warp_dy_table::
+		defb		0, 0, 0, -1, -1, -2, -2, -2, -3, -3, -4, -4, -4, -5, -5, -6
+		defb		-6, -6, -7, -7, -8, -8, -8, -9, -9, -10, -10, -10, -11, -11, -12
 
 ; -----------------------------------------------------------------------------
 ;	Emit one mode 3 plane into the attribute build buffer.
@@ -5247,6 +5632,40 @@ emit_plane::
 		inc			hl
 		ld			a, 16
 		ld			[hl], a			; +6 MGX = 16 (x1)
+		inc			hl
+		ld			a, e
+		ld			[hl], a			; +7 PY/PX
+		inc			hl
+		ret
+		endscope
+
+; -----------------------------------------------------------------------------
+;	Emit one mode 3 plane with a custom magnification
+;	(VER 1.5: the warp animation's player). Same contract
+;	as emit_plane, except MGY / MGX come from WK_WARP_MG
+;	instead of the fixed 16 (x1).
+; -----------------------------------------------------------------------------
+		scope		sc_emit_plane_mg
+emit_plane_mg::
+		ld			[hl], a			; +0 Y
+		inc			hl
+		xor			a, a
+		ld			[hl], a			; +1 SZ = 0, Y9-8 = 0
+		inc			hl
+		ld			a, [WK_WARP_MG]
+		ld			[hl], a			; +2 MGY
+		inc			hl
+		ld			a, b
+		ld			[hl], a			; +3 flags
+		inc			hl
+		ld			a, c
+		ld			[hl], a			; +4 X low
+		inc			hl
+		ld			a, d
+		ld			[hl], a			; +5 PTS = 0, X9-8
+		inc			hl
+		ld			a, [WK_WARP_MG]
+		ld			[hl], a			; +6 MGX
 		inc			hl
 		ld			a, e
 		ld			[hl], a			; +7 PY/PX
@@ -5379,9 +5798,79 @@ update_sprite::
 	pl_y:
 		ld			a, [WK_PLAYER_Y]
 	pl_emit:
+		; VER 1.5: during the field-path warp animation the
+		; player steps in place, scaled by the mode 3
+		; magnification: walking away (UP key) he shrinks
+		; toward the horizon, walking toward the viewer
+		; (DOWN key) he grows out of it. The profile index
+		; i (0 = near .. 30 = far) comes from the animation
+		; counter and the warp's key; the feet stay planted
+		; (the drift lifts the whole figure) and X is
+		; centre-corrected so he shrinks around his middle.
+		ld			[WK_ANIM_TMP], a	; keep the Y
+		ld			a, [WK_WARP_ANIM]
+		or			a, a
+		jr			z, pl_emit_normal
+		push		bc
+		push		de
+		ld			a, [WK_WARP_KEY]
+		or			a, a
+		jr			nz, plw_i		; toward: i = the counter
+		ld			a, [WK_WARP_ANIM]
+		ld			d, a
+		ld			a, 30
+		sub			a, d		; away: i = 30 - the counter
+		jr			plw_have_i
+	plw_i:
+		ld			a, [WK_WARP_ANIM]
+	plw_have_i:
+		ld			l, a
+		ld			h, 0
+		push		hl
+		ld			de, warp_dy_table
+		add			hl, de
+		ld			e, [hl]		; E = the vertical drift (signed)
+		pop			hl
+		ld			de, warp_mg_table
+		add			hl, de
+		ld			a, [hl]
+		ld			[WK_WARP_MG], a
+		ld			a, [WK_ANIM_TMP]
+		cp			a, HIDE_Y
+		jr			z, plw_y_done	; hidden (invincibility blink)
+		add			a, e
+	plw_y_done:
+		ld			[WK_ANIM_TMP], a
+		pop			de				; D = X9-8 restored
+		pop			bc				; B = flags, C = X low restored
+		ld			a, [WK_WARP_MG]
+		ld			e, a
+		ld			a, 16
+		sub			a, e
+		rrca					; (16 - MG) / 2
+		add			a, c
+		ld			c, a
+		jr			nc, plw_x_done
+		inc			d
+	plw_x_done:
+		ld			a, [WK_FRAME]
+		and			a, 0x04
+		ld			e, WALK_TILE_A
+		jr			z, plw_pat
+		ld			e, WALK_TILE_B
+	plw_pat:
+		ld			a, [WK_ANIM_TMP]
+		ld			hl, [WK_T2]
+		call		emit_plane_mg
+		ld			[WK_T2], hl
+		jr			pl_done
+	pl_emit_normal:
+		ld			a, [WK_ANIM_TMP]	; restore the Y (A held the
+						; warp counter check meanwhile)
 		ld			hl, [WK_T2]
 		call		emit_plane
 		ld			[WK_T2], hl
+	pl_done:
 
 		; --- plane 1: sword (visible only while attacking) ---
 		ld			a, [WK_ATK_T]
@@ -8218,6 +8707,15 @@ start_game::
 		xor			a, a			; M7: no stale exit request
 		ld			[WK_EXIT], a
 		ld			[WK_WARP], a	; VER 1.4: nor a stale warp
+		ld			[WK_KB_T], a	; VER 1.5: no stale knockback,
+		ld			[WK_WARP_ANIM], a	; warp animation or anim phase
+		ld			hl, WK_ANIM_TGT
+		ld			de, WK_ANIM_TGT + 1
+		ld			bc, 255
+		ld			[hl], a
+		ldir
+		dec			a			; 0xFF: force a first-frame rebuild
+		ld			[WK_ANIM_PH], a
 		call		boss_reset		; M8: no boss state survives a run start
 		call		reset_ring_current	; M7: rebuild the town ring now
 		ld			a, 1
@@ -9199,7 +9697,7 @@ menu_cont_str::
 clear_str::
 		defb		"CLEARED!", 0
 ver_str::
-		defb		"VER 1.4", 0
+		defb		"VER 1.5", 0
 
 ; -----------------------------------------------------------------------------
 ;	Title rectangles (VER 1.3.1: only the menu box is left;

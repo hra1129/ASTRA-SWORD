@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assemble the 512 KiB ASCII8 MegaROM image (VER 1.4).
+"""Assemble the 512 KiB ASCII8 MegaROM image (VER 1.5).
 
 Layout (8 KiB banks x 64):
   main.bin is assembled for 0x4000-0x7FFF and split into

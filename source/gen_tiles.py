@@ -1324,12 +1324,169 @@ for _r in range(2, 4):
                          _SMALL_MARIA, _SMALL_CRATERS))
 
 # ----------------------------------------------------------------
+# VER 1.5: background animation phase variants, the wooden
+# palisade for outdoor dead ends, and the descending path
+# steps. The animator in main.asm keeps the base tiles in the
+# maps and re-copies the phase variant over each animated
+# cell of the scroll ring when the phase advances (fast
+# family: 8 frames per phase, 4 phases; slow family: 16
+# frames per phase, 2 phases). ANIM_FAST / ANIM_SLOW below
+# are emitted into tile_tables.inc as anim_fast_table /
+# anim_slow_table (bank 2, read via data.sym).
+# ----------------------------------------------------------------
+# water surface (base tile 27): the foam line and the
+# sparkles drift right as the phase advances.
+_WSURF = [[74, 74, 74, 74, 74, 74, 74, 74],
+          [74, 72, 74, 72, 74, 72, 74, 72],
+          [72, 72, 72, 72, 72, 72, 72, 72],
+          [72, 72, 73, 72, 72, 72, 72, 72],
+          [72, 72, 72, 72, 72, 72, 72, 73],
+          [72, 72, 72, 73, 72, 72, 72, 72],
+          [72, 72, 72, 72, 72, 73, 72, 72],
+          [72, 72, 72, 72, 72, 72, 72, 72]]
+
+
+def _water_surf(k):
+    def fn(x, y):
+        if y < 2:
+            return _WSURF[y][(x - 2 * k) % 8]
+        return _WSURF[y][(x - k) % 8]
+    return fn
+
+
+for _k in (1, 2, 3):
+    ptile(36 + _k, f"water_surf_p{_k}", _water_surf(_k))
+
+# waterfall (base tile 28): the streaks roll downward.
+_WFALL = ["A1AA1AA1", "A1AA1AA1", "AA1AA1A1", "AA1AAA11",
+          "A1AA1AA1", "A1A1AA11", "AA1AA1A1", "AA11AA11"]
+
+
+def _water_fall(k):
+    def fn(x, y):
+        return 73 if _WFALL[(y - 2 * k) % 8][x] == '1' else 72
+    return fn
+
+
+for _k in (1, 2, 3):
+    ptile(41 + _k, f"water_fall_p{_k}", _water_fall(_k))
+
+# tree canopies swaying: the art rolls one dot right and the
+# fleck pattern is re-rolled (different hash seed), so the
+# leaves seem to rustle. One variant per canopy tile.
+_LEAF_VAR = {160: 22, 161: 23, 164: 29, 165: 30,
+             168: 31, 169: 34, 172: 35, 173: 36}
+
+
+def _leaves_sway(art, r, seed):
+    def fn(x, y):
+        ch = art[y][(x - 1) % 8]
+        if ch == '.':
+            return sky_grad(r)
+        h = _hash(x, y, seed)
+        if h < 22:
+            return 161
+        if h > 228:
+            return 42
+        return 34
+    return fn
+
+
+for _k, _sr in enumerate((17, 18, 19, 21)):
+    _b = 160 + _k * 4
+    ptile(_LEAF_VAR[_b], f"leaves_a_sr{_sr}_sway",
+          _leaves_sway(_LEAVES_A, _sr - 4, _sr + 61))
+    ptile(_LEAF_VAR[_b + 1], f"leaves_b_sr{_sr}_sway",
+          _leaves_sway(_LEAVES_B, _sr - 3, _sr + 68))
+
+# flowered grass swaying: the flower dots lean one dot right.
+tile(45, "grass_top_fy_sway", [
+    "3D33E3D3",
+    "33333333",
+    "3D333E33",
+    "22222222",
+    "21222122",
+    "22212212",
+    "22122222",
+    "12222221"], {'3': 33, 'D': 32, 'E': 47, '2': 36, '1': 37})
+tile(46, "grass_top_fr_sway", [
+    "3D33A3D3",
+    "33333333",
+    "3D333A33",
+    "22222222",
+    "21222122",
+    "22212212",
+    "22122222",
+    "12222221"], {'3': 33, 'D': 32, 'A': 46, '2': 36, '1': 37})
+
+# the wooden palisade (dead-end barrier for the outdoor
+# areas), keyed to its map row like the signposts: pointed
+# logs side by side with one cross rail. ids: top/bot pairs
+# for rows 17, 18, 19, 20.
+_FENCE_ID = {17: (249, 250), 18: (251, 252),
+             19: (253, 254), 20: (255, 199)}
+
+
+def _fence(r, top):
+    def fn(x, y):
+        pair = (x // 2) % 2
+        log = 45 if pair == 0 else 44
+        if top:
+            if y == 0:
+                return log if x % 4 == 1 else sky_grad(r)
+            if y == 1:
+                return log if x % 4 != 3 else sky_grad(r)
+            if y == 5:
+                return 44                    # the cross rail
+            return log
+        if y == 2:
+            return 44                        # the cross rail
+        return log
+    return fn
+
+
+for _r, (_t, _b) in _FENCE_ID.items():
+    ptile(_t, f"fence_top_r{_r}", _fence(_r, True))
+    ptile(_b, f"fence_bot_r{_r}", _fence(_r, False))
+
+# descending path steps: the dirt strip comes TOWARD the
+# viewer (and widens) over the soil below a path surface.
+# Not row-keyed: the background is plain soil everywhere.
+def _path_desc(level):
+    def fn(x, y):
+        if level == 0:
+            inside = 1 <= x <= 6
+            edge = x in (1, 6)
+        else:
+            inside = True
+            edge = x in (0, 7) and y % 2 == 0
+        if not inside:
+            return 36                    # soil
+        if edge:
+            return 37                    # trampled edge
+        if (x * 3 + y * 5 + level) % 7 == 0:
+            return 37                    # a darker print
+        return 35                        # packed dirt
+    return fn
+
+
+ptile(200, "path_desc_0", _path_desc(0))
+ptile(201, "path_desc_1", _path_desc(1))
+
+# animation families (base tile -> phase variants)
+ANIM_FAST = [(27, 37, 38, 39), (28, 42, 43, 44)]
+ANIM_SLOW = [(160, 22), (161, 23), (164, 29), (165, 30),
+             (168, 31), (169, 34), (172, 35), (173, 36),
+             (19, 45), (20, 46)]
+
+# ----------------------------------------------------------------
 # Attributes: bit0 of tile_attr = solid. tile_flat: 0xFF =
 # patterned (draw with HMMM), otherwise the palette index a
 # flat tile is filled with (HMMV). A tile may be flat only if
 # every dot has the same index.
 # ----------------------------------------------------------------
 SOLID = {16, 17, 18, 19, 20, 21, 24, 25, 26, 32, 33, 40, 41,
+         45, 46,
          203, 204, 205, 206, 207, 208, 209, 210, 211, 212}
 
 def flat_of(tid):
@@ -1371,6 +1528,19 @@ def main():
                 f"0x{(flat_of(t) if flat_of(t) is not None else 0xFF):02X}"
                 for t in range(i, i + 16))
             f.write(f"\t\tdefb\t\t{vals}\n")
+        # VER 1.5: background animation families. Fast:
+        # (base, phase1, phase2, phase3) per entry, 0xFF
+        # end. Slow: (base, phase1) per entry, 0xFF end.
+        f.write("anim_fast_table::\n")
+        for e in ANIM_FAST:
+            vals = ", ".join(str(v) for v in e)
+            f.write(f"\t\tdefb\t\t{vals}\n")
+        f.write("\t\tdefb\t\t0xFF\n")
+        f.write("anim_slow_table::\n")
+        for e in ANIM_SLOW:
+            vals = ", ".join(str(v) for v in e)
+            f.write(f"\t\tdefb\t\t{vals}\n")
+        f.write("\t\tdefb\t\t0xFF\n")
     with open("palette.inc", "w") as f:
         f.write("; generated by gen_tiles.py -- do not edit\n")
         f.write("; EPAL palette: 256 entries x (R, G, B), 5 bits each\n")
