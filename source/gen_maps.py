@@ -44,7 +44,98 @@ ROCK_FIELD = 92
 DARK_WALL, BFRAME_T, BLACKDOOR = 96, 97, 98
 DARK_PIL, EMBER = 99, 100
 
-SOLID = {16, 17, 18, 19, 20, 24, 25, 26, 32, 33, 40, 41}
+# VER 1.3 tiles (see gen_tiles.py)
+def GRAD(r):
+    return 101 + r            # flat sky gradient tile of row r
+
+
+def HILL_TOP_ID(r):
+    return 126 + (r - 13)
+
+
+def HILL_UP_ID(r):
+    return 134 + (r - 13)
+
+
+def HILL_DN_ID(r):
+    return 142 + (r - 13)
+
+
+def ROOF_L_ID(r):
+    return 150 + (r - 10)
+
+
+def ROOF_R_ID(r):
+    return 153 + (r - 10)
+
+
+CLOUD_A_ID = {4: 122, 6: 123}
+CLOUD_B_ID = {3: 124, 5: 125}
+AWNING_V, SIGN_V = 156, 157
+POLE_V = {17: 158, 18: 159}
+TREE_BASE = {17: 160, 18: 164, 19: 168, 21: 172}
+ROCK_FIELD_ID = {20: 176, 16: 177, 15: 178}
+# brick sets: (fills[3], edge_l, edge_r, bottom fills[3], bot_l, bot_r)
+BRICK_CR = ((179, 180, 181), 182, 183, (184, 185, 186), 187, 188)
+BRICK_OR = ((189, 190, 191), 192, 193, (194, 195, 196), 197, 198)
+SOIL_VARS = (17, 203, 204)
+DEEP_VARS = (18, 209, 210)
+GRASS_VARS = (16, 211, 212)
+ROCK_VARS = (25, 205, 206)
+STONE_VARS = (33, 207)
+DARK_VARS = (41, 208)
+
+
+def _cellhash(c, r):
+    """Strong integer mix so neighbouring cells decorrelate
+    (a linear (c*A + r*B) % n hash cycles visibly)."""
+    v = ((c * 0x9E3779B1) ^ (r * 0x85EBCA6B) ^ 0x27D4EB2F) & 0xFFFFFFFF
+    v ^= v >> 15
+    v = (v * 0x2C1B3C6D) & 0xFFFFFFFF
+    v ^= v >> 12
+    v = (v * 0x297A2D39) & 0xFFFFFFFF
+    v ^= v >> 15
+    return v
+
+
+def vary(a, src, variants):
+    """Replace src cells with hashed texture variants (same
+    solidity), so large fills do not repeat visibly."""
+    n = len(variants)
+    for c in range(a.cols):
+        for r in range(ROWS):
+            if a.grid[c][r] == src:
+                a.grid[c][r] = variants[_cellhash(c, r) % n]
+
+
+def sky_gradient(a):
+    """VER 1.3: every remaining plain-sky cell takes the flat
+    gradient tile of its own row."""
+    for c in range(a.cols):
+        for r in range(21):
+            if a.grid[c][r] in (SKY_HI, SKY_LO):
+                a.grid[c][r] = GRAD(r)
+
+
+def house(a, c0, c1, r0, r1, bricks):
+    """Paint a house body in brickwork: shaded edge columns,
+    hashed fill variants, dark base row."""
+    fills, el, er, bfills, bl, br = bricks
+    for c in range(c0, c1 + 1):
+        for r in range(r0, r1 + 1):
+            if r == r1:
+                t = bl if c == c0 else br if c == c1 else \
+                    bfills[(c * 7 + r * 13) % 3]
+            elif c == c0:
+                t = el
+            elif c == c1:
+                t = er
+            else:
+                t = fills[(c * 7 + r * 13) % 3]
+            a.set(c, r, t)
+
+SOLID = {16, 17, 18, 19, 20, 24, 25, 26, 32, 33, 40, 41,
+         203, 204, 205, 206, 207, 208, 209, 210, 211, 212}
 
 # legacy VER 1.1 terrain profiles: (start_x, top) segments
 LEGACY = {
@@ -129,11 +220,11 @@ def build_town():
         for r in (2, 3, 4):
             a.set(c, r, SUN)
     # house A (cream): body cols 2-7 rows 11-20, roof row 10
-    a.fill_rect(2, 11, 7, 20, WALL_CR)
-    a.set(1, 10, ROOF_L)
+    house(a, 2, 7, 11, 20, BRICK_CR)
+    a.set(1, 10, ROOF_L_ID(10))
     for c in range(2, 8):
         a.set(c, 10, ROOF)
-    a.set(8, 10, ROOF_R)
+    a.set(8, 10, ROOF_R_ID(10))
     a.set(3, 13, WALL_CR_W)
     a.set(5, 13, WALL_CR_W)
     a.set(3, 16, WALL_CR_W)
@@ -142,32 +233,36 @@ def build_town():
     a.set(4, 19, DOOR_CR_B)
     a.set(4, 20, DOOR_CR_B)
     # house B (cream): body cols 11-15 rows 13-20, roof row 12
-    a.fill_rect(11, 13, 15, 20, WALL_CR)
-    a.set(10, 12, ROOF_L)
+    house(a, 11, 15, 13, 20, BRICK_CR)
+    a.set(10, 12, ROOF_L_ID(12))
     for c in range(11, 16):
         a.set(c, 12, ROOF)
-    a.set(16, 12, ROOF_R)
+    a.set(16, 12, ROOF_R_ID(12))
     a.set(12, 15, WALL_CR_W)
     a.set(14, 15, WALL_CR_W)
     # house C (orange): body cols 20-26 rows 12-20, roof row 11
-    a.fill_rect(20, 12, 26, 20, WALL_OR)
-    a.set(19, 11, ROOF_L)
+    house(a, 20, 26, 12, 20, BRICK_OR)
+    a.set(19, 11, ROOF_L_ID(11))
     for c in range(20, 27):
         a.set(c, 11, ROOF)
-    a.set(27, 11, ROOF_R)
+    a.set(27, 11, ROOF_R_ID(11))
     a.set(21, 14, WALL_OR_W)
     a.set(24, 14, WALL_OR_W)
     a.set(21, 17, WALL_OR_W)
     # weapon stall: cols 8-10
     for c in (8, 9, 10):
-        a.set(c, 16, AWNING)
-    a.set(10, 17, SIGN)
-    a.set(8, 17, POLE)
-    a.set(8, 18, POLE)
+        a.set(c, 16, AWNING_V)
+    a.set(10, 17, SIGN_V)
+    a.set(8, 17, POLE_V[17])
+    a.set(8, 18, POLE_V[18])
     a.set(8, 19, COUNTER)
     a.set(9, 19, COUNTER)
     a.set(8, 20, COUNTER)
     a.set(9, 20, COUNTER)
+    vary(a, SOIL, SOIL_VARS)
+    vary(a, SOIL_DEEP, DEEP_VARS)
+    vary(a, GRASS, GRASS_VARS)
+    sky_gradient(a)
     return a
 
 
@@ -181,12 +276,12 @@ def build_field():
             a.set(c, r, SKY_HI)
     # clouds (legacy positions, snapped to the grid)
     def cloud(c0, r):
-        a.set(c0 + 1, r, CLOUD_B)
-        a.set(c0 + 2, r, CLOUD_B)
-        a.set(c0, r + 1, CLOUD_A)
-        a.set(c0 + 1, r + 1, CLOUD_A)
-        a.set(c0 + 2, r + 1, CLOUD_A)
-        a.set(c0 + 3, r + 1, CLOUD_A)
+        a.set(c0 + 1, r, CLOUD_B_ID[r])
+        a.set(c0 + 2, r, CLOUD_B_ID[r])
+        a.set(c0, r + 1, CLOUD_A_ID[r + 1])
+        a.set(c0 + 1, r + 1, CLOUD_A_ID[r + 1])
+        a.set(c0 + 2, r + 1, CLOUD_A_ID[r + 1])
+        a.set(c0 + 3, r + 1, CLOUD_A_ID[r + 1])
     cloud(20, 3)      # x ~164, y ~30
     cloud(62, 5)      # x ~504, y ~44
     cloud(99, 3)      # x ~794, y ~26
@@ -199,32 +294,37 @@ def build_field():
             base = a.surf_row(c)
             h = min(i + 1, n - i, peak)
             for r in range(base - h, base):
-                a.set(c, r, HILL_TOP)
+                a.set(c, r, HILL_TOP_ID(r))
             if i == 0:
-                a.set(c, base - h, HILL_UP)
+                a.set(c, base - h, HILL_UP_ID(base - h))
             if i == n - 1:
-                a.set(c, base - h, HILL_DN)
+                a.set(c, base - h, HILL_DN_ID(base - h))
     hill(26, 45, 4)   # x 214-374, y ~108
     hill(84, 106, 4)  # x 680-870, y ~110
     hill(133, 152, 4)  # x 1074-1244, y ~104
     # trees: canopy 3 wide x 2 tall, trunk 2 tall, base at surface
     def tree(c):
         sr = a.surf_row(c + 1)
+        tb = TREE_BASE[sr]
         for dc in (-1, 0, 1):
-            a.set(c + dc, sr - 4, LEAVES_A)
-            a.set(c + dc, sr - 3, LEAVES_B)
-        a.set(c, sr - 2, TRUNK)
-        a.set(c, sr - 1, TRUNK_B)
+            a.set(c + dc, sr - 4, tb)
+            a.set(c + dc, sr - 3, tb + 1)
+        a.set(c, sr - 2, tb + 2)
+        a.set(c, sr - 1, tb + 3)
     for x in (52, 370, 550, 908, 1006, 1246):
         tree(x // 8)
     # boulders on the ground line
     for x in (164, 404, 724, 1350):
         c = x // 8
-        a.set(c, a.surf_row(c) - 1, ROCK_FIELD)
+        a.set(c, a.surf_row(c) - 1, ROCK_FIELD_ID[a.surf_row(c) - 1])
     # flowered surface patches
     for c, t in ((11, GRASS_FY), (55, GRASS_FR), (118, GRASS_FY),
                  (150, GRASS_FR)):
         a.set(c, a.surf_row(c), t)
+    vary(a, SOIL, SOIL_VARS)
+    vary(a, SOIL_DEEP, DEEP_VARS)
+    vary(a, GRASS, GRASS_VARS)
+    sky_gradient(a)
     return a
 
 
@@ -252,6 +352,7 @@ def build_cave():
                  (760, CRYSTAL_B)):
         c = x // 8
         a.set(c, a.surf_row(c) - 1, t)
+    vary(a, ROCK_F, ROCK_VARS)
     return a
 
 
@@ -284,6 +385,7 @@ def build_tower():
         a.set(95, r, DOOR_R)
         for c in range(90, 95):
             a.set(c, r, DOOR_M)
+    vary(a, STONE_F, STONE_VARS)
     return a
 
 
@@ -313,6 +415,7 @@ def build_final():
     for r in range(13, 21):
         for c in range(59, 63):
             a.set(c, r, BLACKDOOR)
+    vary(a, DARK_F, DARK_VARS)
     return a
 
 

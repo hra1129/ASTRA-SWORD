@@ -77,17 +77,22 @@ def main():
 
     # --- VER 1.2: maps in banks 6/7 (column-major, 27 rows) ---
     town0 = data[BANK6_OFF:BANK6_OFF + 27]
-    check(list(town0) == [0] * 12 + [1] * 9 + [16] + [17] * 5,
-          f"town column 0 decodes as sky / grass / soil (got {list(town0)})")
+    check(list(town0[:21]) == list(range(101, 122)) and town0[21] in (16, 211, 212)
+          and all(t in (17, 18, 203, 204, 209, 210) for t in town0[22:]),
+          f"town column 0 decodes as gradient sky / grass / soil family (VER 1.3; got {list(town0)})")
+    check(palent(128) == (2, 10, 25), "palette 128 = sky gradient top (VER 1.3)")
+    check(palent(148) == (20, 26, 31), "palette 148 = sky gradient horizon (VER 1.3)")
     cave0 = data[BANK7_OFF:BANK7_OFF + 27]
-    check(list(cave0) == [49, 49] + [48] * 19 + [24] + [25] * 5,
-          f"cave column 0 decodes as ceiling / dark / rock (got {list(cave0)})")
+    check(list(cave0[:21]) == [49, 49] + [48] * 19 and cave0[21] == 24
+          and all(t in (25, 205, 206) for t in cave0[22:]),
+          f"cave column 0 decodes as ceiling / dark / rock family (VER 1.3; got {list(cave0)})")
     tower_door = data[BANK7_OFF + 3456 + 90 * 27 + 13]
     check(tower_door == 65,
           f"tower boss door middle tile at col 90 row 13 (got {tower_door})")
     final0 = data[BANK7_OFF + 6048:BANK7_OFF + 6048 + 27]
-    check(list(final0) == [96] * 21 + [40] + [41] * 5,
-          f"final column 0 decodes as dark wall / dark stone (got {list(final0)})")
+    check(list(final0[:21]) == [96] * 21 and final0[21] == 40
+          and all(t in (41, 208) for t in final0[22:]),
+          f"final column 0 decodes as dark wall / dark stone family (VER 1.3; got {list(final0)})")
 
     # --- sprite mode 3 setup ---
     code = data[:PAGE1]
@@ -154,8 +159,8 @@ def main():
           "game-over line is present")
     check(b"\x3E\x40" in code, "SRAM window select (LD A,0x40) is present")
     check(b"\xCD\xD5\x00" in code, "code calls GTSTCK (0x00D5) for the title joystick")
-    check(b"VER 1.2.1" in code, "title version string is VER 1.2.1")
-    check(b"\x3E\x03\x06\x05" in code, "code loads R#5 value 3 (SAT register base 0x30180, VER 1.2.1)")
+    check(b"VER 1.3" in code, "title version string is VER 1.3")
+    check(b"\x3E\x03\x06\x05" in code, "code loads R#5 value 3 (SAT register base 0x30180, VER 1.2.1+)")
 
     # --- bosses (M8 + VER 1.2 generalisation) ---
     check(bytes([2, 240, 241, 10, 15, 20, 1, 2, 3, 5]) in code,

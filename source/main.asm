@@ -8032,7 +8032,7 @@ menu_cont_str::
 clear_str::
 		defb		"CLEARED!", 0
 ver_str::
-		defb		"VER 1.2.1", 0
+		defb		"VER 1.3", 0
 
 ; -----------------------------------------------------------------------------
 ;	Title backdrop rectangles: flag, DX, DY, NX, NY (words),

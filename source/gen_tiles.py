@@ -170,6 +170,43 @@ for i in range(128, 256):
     pal(i, 0, 0, 0)    # reserved
 
 # ----------------------------------------------------------------
+# VER 1.3 additions (indices 128-255 were reserved in VER 1.2).
+# Sprite entries 0-15 and every VER 1.2 background entry keep
+# their values; only new entries are defined here.
+# ----------------------------------------------------------------
+# sky gradient, one entry per map row 0..20 (indices 128..148):
+# deep blue at the top easing into the pale horizon colour.
+def _lerp(a, b, t):
+    return tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+_SKY_KEYS = [(0, (2, 10, 25)), (6, (5, 14, 28)), (12, (9, 19, 30)),
+             (17, (14, 23, 31)), (20, (20, 26, 31))]
+for _r in range(21):
+    for _i in range(len(_SKY_KEYS) - 1):
+        _r0, _c0 = _SKY_KEYS[_i]
+        _r1, _c1 = _SKY_KEYS[_i + 1]
+        if _r0 <= _r <= _r1:
+            pal(128 + _r, *_lerp(_c0, _c1, (_r - _r0) / (_r1 - _r0)))
+            break
+
+pal(149, 24, 19, 13)   # cream brick, dark shade
+pal(150, 31, 28, 21)   # cream brick, lightest
+pal(151, 17, 13, 9)    # cream edge, deep shadow line
+pal(152, 21, 12, 5)    # orange brick, dark shade
+pal(153, 31, 24, 16)   # orange brick, light shade
+pal(154, 14, 8, 3)     # orange edge, deep shadow line
+pal(155, 28, 20, 12)   # soil strata, light band
+pal(156, 9, 5, 2)      # soil strata, deep band
+pal(157, 24, 24, 27)   # cave rock facet light
+pal(158, 13, 13, 16)   # tower ashlar mortar
+pal(159, 5, 5, 7)      # dark stone mortar
+pal(160, 11, 7, 3)     # wood plank dark
+pal(161, 18, 28, 12)   # leaf bright
+pal(162, 31, 18, 6)    # ember glow
+pal(163, 26, 21, 14)   # cream brick, mid-dark shade
+pal(164, 23, 14, 6)    # orange brick, mid-dark shade
+
+# ----------------------------------------------------------------
 # Tile definitions. id: (name, rows, cmap). Rows keep the
 # SCREEN 5 art (hex chars); cmap maps every used character to a
 # background palette index (>= 16).
@@ -238,9 +275,9 @@ tile(8,  "hill_top", solid('D'), {'D': 25})
 
 # --- grass terrain (town / field), SOLID ---
 tile(16, "grass_top", [
-    "3D333D33",
+    "3D33D3D3",
+    "D333D333",
     "33333333",
-    "3D333D33",
     "22222222",
     "21222122",
     "22212212",
@@ -250,12 +287,12 @@ tile(17, "soil_fill", solid('2'), {'2': 36})
 tile(18, "soil_deep", [
     "22222222",
     "22122222",
-    "22222212",
     "22222222",
-    "21222222",
-    "22221222",
+    "22212222",
     "22222222",
-    "12222221"], {'2': 36, '1': 37})
+    "22122222",
+    "22222122",
+    "22222222"], {'2': 36, '1': 37})
 tile(19, "grass_top_fy", [
     "3D3E33D3",
     "33333333",
@@ -278,13 +315,13 @@ tile(20, "grass_top_fr", [
 # --- cave rock terrain, SOLID ---
 tile(24, "rock_top", [
     "DDDDDDDD",
-    "D888888D",
+    "DFF8888D",
+    "8FF88818",
+    "88888188",
+    "88188888",
+    "18888F88",
     "88888888",
-    "81888188",
-    "88818888",
-    "18888818",
-    "88888888",
-    "88881888"], {'D': 65, '8': 66, '1': 67})
+    "88881888"], {'D': 65, '8': 66, '1': 67, 'F': 157})
 tile(25, "rock_fill", solid('8'), {'8': 66})
 tile(26, "rock_deep", [
     "88888888",
@@ -299,94 +336,94 @@ tile(26, "rock_deep", [
 # --- tower stone terrain, SOLID ---
 tile(32, "stone_top", [
     "FFFFFFFF",
-    "FDDDDDDF",
-    "DDDDDDDD",
-    "DD8DD8DD",
-    "DDDDDDDD",
-    "D8DDD8DD",
-    "DDDDDDDD",
-    "DDDD8DDD"], {'F': 83, 'D': 84, '8': 85})
+    "FDD8DDDF",
+    "DDD8DDDD",
+    "DDD8DD8D",
+    "88888888",
+    "FDD8DDDF",
+    "DDD8DDDD",
+    "DDD8DD8D"], {'F': 83, 'D': 84, '8': 158})
 tile(33, "stone_fill", solid('D'), {'D': 84})
 
 # --- final area dark stone terrain, SOLID ---
 tile(40, "dark_top", [
     "DDDDDDDD",
-    "D111111D",
-    "11111111",
-    "11D11D11",
-    "11111111",
-    "1D11111D",
-    "11111111",
-    "1111D111"], {'D': 97, '1': 98})
+    "D118111D",
+    "11181111",
+    "1118111D",
+    "88888888",
+    "D118111D",
+    "11181111",
+    "1118111D"], {'D': 97, '1': 98, '8': 159})
 tile(41, "dark_fill", solid('1'), {'1': 98})
 
 # --- cave background (non-solid) ---
 tile(48, "cave_dark", solid('1'), {'1': 64})
 tile(49, "ceil_rock", [
-    "88888888",
-    "81888188",
+    "F8888888",
     "88818888",
-    "18888818",
+    "881888F8",
+    "18888888",
+    "888F8888",
+    "88888818",
     "88888888",
-    "88881888",
-    "88888888",
-    "11111111"], {'8': 66, '1': 67})
+    "11111111"], {'8': 66, '1': 67, 'F': 157})
 tile(50, "stalac_a", [
     "11111111",
-    "111DD111",
-    "111DD111",
-    "111DD111",
+    "111FD111",
+    "111FD111",
+    "111FD111",
     "1111D111",
     "1111D111",
     "11111111",
-    "11111111"], {'1': 64, 'D': 65})
+    "11111111"], {'1': 64, 'D': 65, 'F': 157})
 tile(51, "stalac_b", [
     "11111111",
-    "111DD111",
+    "111FD111",
     "1111D111",
     "11111111",
     "11111111",
     "11111111",
     "11111111",
-    "11111111"], {'1': 64, 'D': 65})
+    "11111111"], {'1': 64, 'D': 65, 'F': 157})
 tile(52, "stalag", [
     "11111111",
     "11111111",
     "11111111",
     "1111D111",
-    "1111D111",
-    "111DDD11",
-    "11DDDDD1",
-    "88888888"], {'1': 64, 'D': 65, '8': 66})
+    "111FD111",
+    "111FDD11",
+    "11FDDDD1",
+    "88888888"], {'1': 64, 'D': 65, '8': 66, 'F': 157})
 tile(53, "crystal_a", [
     "11111111",
     "111E1111",
-    "111E1111",
-    "11EEE111",
+    "111W1111",
+    "11EWE111",
     "11EEE111",
     "1EEEEE11",
     "1EEEEE11",
-    "88888888"], {'1': 64, 'E': 68, '8': 66})
+    "88888888"], {'1': 64, 'E': 68, '8': 66, 'W': 23})
 tile(54, "crystal_b", [
     "11111111",
     "11111111",
     "111A1111",
-    "111A1111",
-    "11AAA111",
+    "111W1111",
+    "11AWA111",
     "11AAA111",
     "1AAAAA11",
-    "88888888"], {'1': 64, 'A': 70, '8': 66})
+    "88888888"], {'1': 64, 'A': 70, '8': 66, 'W': 23})
 
 # --- tower background (non-solid) ---
 tile(56, "tower_wall", [
     "88888888",
     "8D888D88",
     "88888888",
-    "D888888D",
+    "DDDDDDDD",
     "888D8888",
     "88888888",
     "8D888D88",
-    "88888888"], {'8': 81, 'D': 82})
+    "88888888"], {'8': 81, 'D': 158})
 tile(57, "tower_beam", [
     "FFFFFFFF",
     "DDDDDDDD",
@@ -493,7 +530,7 @@ tile(73, "wall_cream_win", [
     "99999999",
     "99FFFF99",
     "99FEEF99",
-    "99FEEF99",
+    "99FEFF99",
     "99FEEF99",
     "99FFFF99",
     "99999999",
@@ -511,7 +548,7 @@ tile(75, "wall_orange_win", [
     "77777777",
     "77FFFF77",
     "77FEEF77",
-    "77FEEF77",
+    "77FEFF77",
     "77FEEF77",
     "77FFFF77",
     "77777777",
@@ -519,10 +556,10 @@ tile(75, "wall_orange_win", [
 tile(76, "roof_tile", [
     "FFFFFFFF",
     "77777777",
+    "78787878",
     "77777777",
     "77777777",
-    "77777777",
-    "77777777",
+    "78787878",
     "88888888",
     "88888888"], {'F': 54, '7': 55, '8': 56})
 tile(77, "roof_left", [
@@ -546,39 +583,39 @@ tile(78, "roof_right", [
 tile(79, "door_cream_t", [
     "99999999",
     "99988889",
-    "99981189",
+    "99981889",
     "99988889",
+    "99981889",
     "99988889",
-    "99988889",
-    "99988889",
-    "99988889"], {'9': 49, '8': 59, '1': 45})
+    "99981889",
+    "99988889"], {'9': 49, '8': 59, '1': 160})
 tile(80, "door_cream_b", [
-    "99988889",
+    "99981889",
     "99988889",
     "99988E89",
+    "99981889",
     "99988889",
+    "99981889",
     "99988889",
-    "99988889",
-    "99988889",
-    "99988889"], {'9': 49, '8': 59, 'E': 63})
+    "99988889"], {'9': 49, '8': 59, 'E': 63, '1': 160})
 tile(81, "door_orange_t", [
     "77777777",
     "77788887",
-    "77781187",
+    "77781887",
     "77788887",
+    "77781887",
     "77788887",
-    "77788887",
-    "77788887",
-    "77788887"], {'7': 52, '8': 59, '1': 45})
+    "77781887",
+    "77788887"], {'7': 52, '8': 59, '1': 160})
 tile(82, "door_orange_b", [
-    "77788887",
+    "77781887",
     "77788887",
     "77788E87",
+    "77781887",
     "77788887",
+    "77781887",
     "77788887",
-    "77788887",
-    "77788887",
-    "77788887"], {'7': 52, '8': 59, 'E': 63})
+    "77788887"], {'7': 52, '8': 59, 'E': 63, '1': 160})
 # weapon-shop stall
 tile(83, "awning", [
     "AAAAAAAA",
@@ -605,8 +642,8 @@ tile(85, "counter", [
     "88888888",
     "81888188",
     "88888888",
-    "88888888",
-    "33333333"], {'F': 54, '8': 59, '1': 45, '3': 33})
+    "18888881",
+    "33333333"], {'F': 54, '8': 59, '1': 160, '3': 33})
 tile(86, "stall_pole", [
     "44488444",
     "44488444",
@@ -711,13 +748,401 @@ tile(100, "ember", [
     "11111111",
     "11111111"], {'1': 96, 'A': 101})
 
+
+# ----------------------------------------------------------------
+# VER 1.3: procedural tiles. ptile() takes a pixel function
+# fn(x, y) -> palette index (16-255) and registers the tile.
+# A tiny deterministic hash provides per-dot / per-brick
+# variation so repeated tiles do not look stamped.
+# ----------------------------------------------------------------
+def _hash(x, y, seed):
+    v = (x * 374761393 + y * 668265263 + seed * 974634211) & 0xFFFFFFFF
+    v = ((v ^ (v >> 13)) * 1274126177) & 0xFFFFFFFF
+    return (v ^ (v >> 16)) & 0xFF
+
+
+def ptile(tid, name, fn):
+    rows = []
+    cmap = {}
+    chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    rev = {}
+    for y in range(8):
+        row = ""
+        for x in range(8):
+            v = fn(x, y)
+            assert 16 <= v <= 255, (tid, name, x, y, v)
+            if v not in rev:
+                rev[v] = chars[len(rev)]
+                cmap[rev[v]] = v
+            row += rev[v]
+        rows.append(row)
+    tile(tid, name, rows, cmap)
+
+
+def sky_grad(row):
+    return 128 + row
+
+
+# --- sky gradient flats: tile 101+r is the flat sky of row r ---
+for _r in range(21):
+    ptile(101 + _r, f"sky_grad_{_r}", lambda x, y, r=_r: sky_grad(r))
+
+
+# --- clouds keyed to their map row (dot colour = that row) ---
+def _cloud(rows_art, bg):
+    def fn(x, y):
+        ch = rows_art[y][x]
+        if ch == '.':
+            return bg
+        return 23 if ch == '6' else 24
+    return fn
+
+_CLOUD_A = ["........", "........", "..6666..", ".666666.",
+            "66666666", "67777776", "........", "........"]
+_CLOUD_B = ["........", "........", "........", ".666666.",
+            "66666666", ".777777.", "........", "........"]
+ptile(122, "cloud_a_r4", _cloud(_CLOUD_A, sky_grad(4)))
+ptile(123, "cloud_a_r6", _cloud(_CLOUD_A, sky_grad(6)))
+ptile(124, "cloud_b_r3", _cloud(_CLOUD_B, sky_grad(3)))
+ptile(125, "cloud_b_r5", _cloud(_CLOUD_B, sky_grad(5)))
+
+
+# --- distant hills keyed to their map row ---
+def _hill(art):
+    def make(r):
+        def fn(x, y):
+            ch = art[y][x]
+            if ch == '.':
+                return sky_grad(r)
+            # hill body: lit near the top, shaded lower
+            return 25 if y < 5 else 26
+        return fn
+    return make
+
+_HILL_UP = ["....DDDD", "....DDDD", "...DDDDD", "...DDDDD",
+            "..DDDDDD", "..DDDDDD", ".DDDDDDD", ".DDDDDDD"]
+_HILL_DN = ["DDDD....", "DDDD....", "DDDDD...", "DDDDD...",
+            "DDDDDD..", "DDDDDD..", "DDDDDDD.", "DDDDDDD."]
+_HILL_TOP = ["DDDDDDDD"] * 8
+# ids: top 126+r (r 13..20), up 134+r, dn 142+r
+for _r in range(13, 21):
+    ptile(126 + (_r - 13), f"hill_top_r{_r}", _hill(_HILL_TOP)(_r))
+    ptile(134 + (_r - 13), f"hill_up_r{_r}", _hill(_HILL_UP)(_r))
+    ptile(142 + (_r - 13), f"hill_dn_r{_r}", _hill(_HILL_DN)(_r))
+
+
+# --- roof edge tiles keyed to their map row (sky corner) ---
+def _roof_edge(left, r):
+    def fn(x, y):
+        # body of the VER 1.2 roof tile
+        if y == 0:
+            return 54
+        if y < 6:
+            return 55
+        if y < 8 and not (y == 7 and ((left and x < 2) or
+                                      (not left and x > 5))):
+            return 56
+        return sky_grad(r)
+    return fn
+
+for _i, _r in enumerate((10, 11, 12)):
+    ptile(150 + _i, f"roof_l_r{_r}", _roof_edge(True, _r))
+    ptile(153 + _i, f"roof_r_r{_r}", _roof_edge(False, _r))
+
+
+# --- weapon stall tiles keyed to their map row ---
+def _awning(r):
+    def fn(x, y):
+        if y < 5:
+            return 60 if (x + (y % 2)) % 2 == 0 else 61
+        if y == 5:
+            return 56
+        return sky_grad(r)
+    return fn
+
+ptile(156, "awning_r16", _awning(16))
+
+
+def _sign(r):
+    def fn(x, y):
+        if 1 <= y <= 3 and 2 <= x <= 5:
+            if y == 2 and x == 3:
+                return 45
+            return 44
+        return sky_grad(r) if y < 4 else 62
+    return fn
+
+ptile(157, "sign_r17", _sign(17))
+
+
+def _pole(r):
+    def fn(x, y):
+        if x in (3, 4):
+            return 59
+        return sky_grad(r)
+    return fn
+
+ptile(158, "pole_r17", _pole(17))
+ptile(159, "pole_r18", _pole(18))
+
+
+# --- trees keyed to the surface row sr of their site ---
+_LEAVES_A = ["........", "...DDDD.", ".DDDDDD.", "DDDDDDDD",
+             "DDDDDDDD", "DD.DDDDD", "DDDDDDDD", "DDDDDDDD"]
+_LEAVES_B = ["DDDDDDDD", "D.DDDDDD", "DDDDDDDD", "DDDDDDDD",
+             "DDDDD.DD", "DDDDDDDD", "........", "........"]
+
+
+def _leaves(art, r, seed):
+    def fn(x, y):
+        ch = art[y][x]
+        if ch == '.':
+            return sky_grad(r)
+        h = _hash(x, y, seed)
+        if h < 22:
+            return 161          # bright leaf fleck
+        if h > 228:
+            return 42           # deep leaf shade
+        return 34
+    return fn
+
+
+def _trunk(r, base):
+    def fn(x, y):
+        if base and y >= 6:
+            return 33
+        if x in (3, 4) or (base and y >= 4 and 2 <= x <= 5):
+            return 45 if x == 3 else 160
+        return sky_grad(r)
+    return fn
+
+
+# ids: for sr in (17,18,19,21): a=160+k*4, b=+1, trunk=+2, base=+3
+for _k, _sr in enumerate((17, 18, 19, 21)):
+    _b = 160 + _k * 4
+    ptile(_b, f"leaves_a_sr{_sr}", _leaves(_LEAVES_A, _sr - 4, _sr))
+    ptile(_b + 1, f"leaves_b_sr{_sr}", _leaves(_LEAVES_B, _sr - 3, _sr + 7))
+    ptile(_b + 2, f"trunk_sr{_sr}", _trunk(_sr - 2, False))
+    ptile(_b + 3, f"trunk_base_sr{_sr}", _trunk(_sr - 1, True))
+
+
+# --- field boulders keyed to the row above the surface ---
+def _rock_field(r):
+    def fn(x, y):
+        if y == 7:
+            return 33
+        if y >= 3 and 2 <= x <= 6 and (y > 3 or 3 <= x <= 5):
+            if (x, y) == (4, 4):
+                return 43
+            return 39 if y < 6 else 40
+        return sky_grad(r)
+    return fn
+
+for _i, _r in enumerate((20, 16, 15)):
+    ptile(176 + _i, f"rock_field_r{_r}", _rock_field(_r))
+
+
+# --- brickwork (VER 1.3 buildings) ---
+# An 8x8 tile holds two 4-dot courses. Running bond: course 0
+# has its vertical joint at x=7, course 1 at x=3, so bricks
+# read 8 dots long with 1-dot mortar lines. Each brick face
+# takes one of three shades by hash; sparse speckle breaks
+# the repetition. Edge tiles shade the outer columns
+# (shadow on the left, light on the right) and the bottom
+# row tiles carry a dark base line.
+
+_NOISE_CACHE = {}
+
+
+def _noise_tab(seed):
+    """64 deterministic pseudo-random bytes (LCG), one per dot
+    of an 8x8 tile. Used for speckle so the dots do not form
+    correlated bands the way a cheap arithmetic hash does at
+    small coordinate ranges."""
+    if seed not in _NOISE_CACHE:
+        v = (seed * 2654435761 + 97) & 0xFFFFFFFF
+        tab = []
+        for _ in range(64):
+            v = (v * 1664525 + 1013904223) & 0xFFFFFFFF
+            tab.append((v >> 24) & 0xFF)
+        _NOISE_CACHE[seed] = tab
+    return _NOISE_CACHE[seed]
+
+def _brick(palset, variant, edge=0, base=False):
+    light, mid, dark, mortar, eline = palset
+
+    def fn(x, y):
+        course = y // 4
+        ly = y % 4
+        if ly == 3:
+            c = mortar
+        else:
+            bx = (x + (4 if course else 0)) // 8
+            shade = _hash(bx + course * 3, variant, 51) % 3
+            c = (light, mid, dark)[shade]
+            h = _hash(x, y, 77 + variant)
+            if h < 22:
+                c = dark if c != dark else mid
+            elif h > 232:
+                c = light if c != light else mid
+            joint = 7 if course == 0 else 3
+            if x == joint:
+                c = mortar
+        if edge < 0:            # left edge: falling into shadow
+            if x == 0:
+                c = eline
+            elif x == 1:
+                c = dark
+        elif edge > 0:          # right edge: catching the light
+            if x == 7:
+                c = light
+            elif x == 6:
+                c = light if c == dark else c
+        if base and y >= 6:
+            c = dark if y == 6 else eline
+        return c
+    return fn
+
+_CREAM = (48, 49, 163, 50, 151)
+_ORANGE = (51, 52, 164, 53, 154)
+# cream: 179-181 fills, 182 edge_l, 183 edge_r,
+#        184-186 bottom fills, 187 bottom_l, 188 bottom_r
+for _v in range(3):
+    ptile(179 + _v, f"brick_cr_{_v}", _brick(_CREAM, _v))
+    ptile(184 + _v, f"brick_cr_bot_{_v}", _brick(_CREAM, _v, base=True))
+ptile(182, "brick_cr_l", _brick(_CREAM, 3, edge=-1))
+ptile(183, "brick_cr_r", _brick(_CREAM, 4, edge=1))
+ptile(187, "brick_cr_bot_l", _brick(_CREAM, 5, edge=-1, base=True))
+ptile(188, "brick_cr_bot_r", _brick(_CREAM, 6, edge=1, base=True))
+# orange: 189-191 fills, 192 edge_l, 193 edge_r,
+#         194-196 bottom fills, 197 bottom_l, 198 bottom_r
+for _v in range(3):
+    ptile(189 + _v, f"brick_or_{_v}", _brick(_ORANGE, _v))
+    ptile(194 + _v, f"brick_or_bot_{_v}", _brick(_ORANGE, _v, base=True))
+ptile(192, "brick_or_l", _brick(_ORANGE, 3, edge=-1))
+ptile(193, "brick_or_r", _brick(_ORANGE, 4, edge=1))
+ptile(197, "brick_or_bot_l", _brick(_ORANGE, 5, edge=-1, base=True))
+ptile(198, "brick_or_bot_r", _brick(_ORANGE, 6, edge=1, base=True))
+
+
+# --- solid fill variants (texture only; same attributes) ---
+def _soil_var(seed):
+    dash_y = (seed * 3 + 2) % 8
+    dash_x = (seed * 5 + 1) % 5
+
+    tab = _noise_tab(seed + 300)
+
+    def fn(x, y):
+        h = tab[y * 8 + x]
+        c = 36
+        if h < 55:
+            c = 37              # dark speckle
+        elif h > 225:
+            c = 35              # light speckle
+        if y == dash_y and dash_x <= x <= dash_x + 2:
+            c = 155             # one short strata dash per tile
+        if y == (dash_y + 4) % 8 and x == (dash_x + 3) % 8:
+            c = 156             # and a single deep dot
+        return c
+    return fn
+
+ptile(203, "soil_fill_b", _soil_var(1))
+ptile(204, "soil_fill_c", _soil_var(2))
+
+
+def _rock_var(seed):
+    tab = _noise_tab(seed + 320)
+
+    def fn(x, y):
+        c = 66
+        h = tab[y * 8 + x]
+        if h < 26:
+            c = 157             # facet light
+        elif h > 224:
+            c = 67              # facet dark
+        if (x + y + seed) % 7 == 0:
+            c = 67              # crack flecks
+        return c
+    return fn
+
+ptile(205, "rock_fill_b", _rock_var(3))
+ptile(206, "rock_fill_c", _rock_var(4))
+
+
+def _stone_var(seed):
+    def fn(x, y):
+        # ashlar: wide blocks, mortar every 4 rows, joints offset
+        if y % 4 == 3:
+            return 158
+        joint = 5 if (y // 4) % 2 == 0 else 1
+        if x == joint:
+            return 158
+        h = _hash(x, y, seed)
+        if h < 20:
+            return 83
+        if h > 235:
+            return 85
+        return 84
+    return fn
+
+ptile(207, "stone_fill_b", _stone_var(5))
+
+
+def _dark_var(seed):
+    def fn(x, y):
+        if y % 4 == 3:
+            return 159
+        joint = 2 if (y // 4) % 2 == 0 else 6
+        if x == joint:
+            return 159
+        return 97 if _hash(x, y, seed) < 30 else 98
+    return fn
+
+ptile(208, "dark_fill_b", _dark_var(6))
+
+
+def _soil_deep_var(seed):
+    tab = _noise_tab(seed + 340)
+
+    def fn(x, y):
+        h = tab[y * 8 + x]
+        c = 36
+        if h < 70:
+            c = 37
+        elif h > 232:
+            c = 156
+        return c
+    return fn
+
+ptile(209, "soil_deep_b", _soil_deep_var(1))
+ptile(210, "soil_deep_c", _soil_deep_var(2))
+
+
+def _grass_top_var(seed):
+    def fn(x, y):
+        if y == 0:
+            return 32 if (x + seed) % 3 == 0 else 33
+        if y == 1:
+            return 32 if (x * 2 + seed) % 5 == 0 else 33
+        if y == 2:
+            return 33
+        if y == 3:
+            return 36
+        h = _noise_tab(seed + 360)[y * 8 + x]
+        return 37 if h < 48 else 36
+    return fn
+
+ptile(211, "grass_top_b", _grass_top_var(1))
+ptile(212, "grass_top_c", _grass_top_var(2))
+
 # ----------------------------------------------------------------
 # Attributes: bit0 of tile_attr = solid. tile_flat: 0xFF =
 # patterned (draw with HMMM), otherwise the palette index a
 # flat tile is filled with (HMMV). A tile may be flat only if
 # every dot has the same index.
 # ----------------------------------------------------------------
-SOLID = {16, 17, 18, 19, 20, 24, 25, 26, 32, 33, 40, 41}
+SOLID = {16, 17, 18, 19, 20, 24, 25, 26, 32, 33, 40, 41,
+         203, 204, 205, 206, 207, 208, 209, 210, 211, 212}
 
 def flat_of(tid):
     if tid not in T:
