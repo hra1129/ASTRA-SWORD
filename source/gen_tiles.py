@@ -121,8 +121,11 @@ pal(68, 31, 28, 10)    # crystal yellow
 pal(69, 24, 18, 4)     # crystal yellow edge
 pal(70, 30, 10, 12)    # crystal red
 pal(71, 20, 5, 7)      # crystal red edge
-pal(72, 8, 14, 18)     # (spare)
-for i in range(73, 80):
+pal(72, 10, 20, 28)    # VER 1.4: water, mid
+pal(73, 18, 29, 31)    # VER 1.4: water, light
+pal(74, 26, 31, 31)    # VER 1.4: water foam
+pal(75, 6, 13, 23)     # VER 1.4: water, deep
+for i in range(76, 80):
     pal(i, 4, 4, 6)    # (spare)
 
 # background: tower (80-95)
@@ -428,6 +431,54 @@ tile(54, "crystal_b", [
     "11AAA111",
     "1AAAAA11",
     "88888888"], {'1': 64, 'A': 70, '8': 66, 'W': 23})
+
+# --- VER 1.4: cave doors, water, field paths (non-solid
+# except the path surface) ---
+tile(67, "cave_door_dark", [
+    "11111111",
+    "11111111",
+    "11111111",
+    "111D1111",
+    "11111111",
+    "111111D1",
+    "11D11111",
+    "11111111"], {'1': 64, 'D': 67})
+tile(68, "cave_door_top", [
+    "DFF8888D",
+    "8FF88818",
+    "88888188",
+    "88188888",
+    "18881F81",
+    "11111111",
+    "11111111",
+    "11111111"], {'D': 65, '8': 66, '1': 64, 'F': 157})
+tile(27, "water_surf", [
+    "FFFFFFFF",
+    "FAFAFAFA",
+    "AAAAAAAA",
+    "AA1AAAAA",
+    "AAAAAAA1",
+    "AAA1AAAA",
+    "AAAA1AAA",
+    "AAAAAAAA"], {'F': 74, 'A': 72, '1': 73})
+tile(28, "water_fall", [
+    "A1AA1AA1",
+    "A1AA1AA1",
+    "AA1AA1A1",
+    "AA1AAA11",
+    "A1AA1AA1",
+    "A1A1AA11",
+    "AA1AA1A1",
+    "AA11AA11"], {'A': 72, '1': 73})
+tile(21, "path_surf", [
+    "LDDDDDDL",
+    "DDDDDDDD",
+    "D1DDDD1D",
+    "DDDDDDDD",
+    "22222222",
+    "22122212",
+    "22222222",
+    "12222221"], {'L': 33, 'D': 35, '1': 37, '2': 36})
 
 # --- tower background (non-solid) ---
 tile(56, "tower_wall", [
@@ -820,6 +871,48 @@ ptile(122, "cloud_a_r4", _cloud(_CLOUD_A, sky_grad(4)))
 ptile(123, "cloud_a_r6", _cloud(_CLOUD_A, sky_grad(6)))
 ptile(124, "cloud_b_r3", _cloud(_CLOUD_B, sky_grad(3)))
 ptile(125, "cloud_b_r5", _cloud(_CLOUD_B, sky_grad(5)))
+
+
+# --- VER 1.4: a dirt path receding into the distance, keyed
+# to its map row (the strip narrows as it climbs), and a
+# wooden signpost, also row-keyed. Field path 1 stands on
+# the row-20 ground (steps at rows 19/18), path 2 on the
+# row-19 ground (steps at rows 18/17). ---
+def _path_step(r, wide):
+    def fn(x, y):
+        if wide:
+            inside = 1 <= x <= 6
+        else:
+            inside = 2 <= x <= 5
+        if not inside:
+            return sky_grad(r)
+        if x in (1, 6) or (not wide and x in (2, 5)):
+            return 36                    # trampled edge
+        if (x * 3 + y * 5 + r) % 7 == 0:
+            return 37                    # a darker print
+        return 35                        # packed dirt
+    return fn
+
+ptile(242, "path_wide_r19", _path_step(19, True))
+ptile(243, "path_far_r18", _path_step(18, False))
+ptile(244, "path_wide_r18", _path_step(18, True))
+ptile(245, "path_far_r17", _path_step(17, False))
+
+
+def _signpost(r):
+    def fn(x, y):
+        if 1 <= y <= 3 and 1 <= x <= 6:
+            if y == 1 or y == 3 or x == 1 or x == 6:
+                return 45                # board frame
+            return 44 if (x, y) != (4, 2) else 35   # board + nail
+        if y >= 3 and x in (3, 4):
+            return 45                    # post
+        return sky_grad(r)
+    return fn
+
+ptile(246, "sign_r19", _signpost(19))
+ptile(247, "sign_r18", _signpost(18))
+ptile(248, "sign_r20", _signpost(20))
 
 
 # --- distant hills keyed to their map row ---
@@ -1236,7 +1329,7 @@ for _r in range(2, 4):
 # flat tile is filled with (HMMV). A tile may be flat only if
 # every dot has the same index.
 # ----------------------------------------------------------------
-SOLID = {16, 17, 18, 19, 20, 24, 25, 26, 32, 33, 40, 41,
+SOLID = {16, 17, 18, 19, 20, 21, 24, 25, 26, 32, 33, 40, 41,
          203, 204, 205, 206, 207, 208, 209, 210, 211, 212}
 
 def flat_of(tid):

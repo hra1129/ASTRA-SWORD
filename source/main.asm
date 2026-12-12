@@ -59,6 +59,7 @@
 
 		include		"msx.asm"
 		include		"map_layout.inc"	; VER 1.2: tile map layout (gen_maps.py)
+		include		"data_tables.inc"	; VER 1.4: bank-2 data addresses (from data.sym)
 
 ; -----------------------------------------------------------------------------
 ;	Work area (page 3 RAM). zma's SPACE emits bytes into the file,
@@ -149,6 +150,25 @@ WK_FLAGS		:= 0xC15E		; progress flags (SPEC2 section 5)
 WK_CLEAR		:= 0xC15F		; 1 = the game has been cleared
 WK_SAVBUF		:= 0xC1E8		; save record staging buffer (32 bytes)
 
+; VER 1.4: exploration state (SPEC2 section 13). The RNG is
+; a 16-bit LFSR (polynomial 0xB400) seeded from WK_FRAME at
+; start_game and stirred at every load_area, so a fresh
+; power-on never replays the same flappy pattern; a test
+; harness may poke WK_RNG with a known value to make the
+; sequence deterministic from that point on.
+WK_RNG			:= 0xC160		; LFSR state (u16)
+WK_CHEST_OPEN	:= 0xC162		; chest opened bitmask (save record +12)
+WK_CH_IDX		:= 0xC163		; chest index of this area (0xFF = none)
+WK_CH_X			:= 0xC164		; its world X (u16)
+WK_CH_TOP		:= 0xC166		; its ground top
+WK_CH_OPEN		:= 0xC16A		; its opened flag (mask value, 0 = shut)
+WK_DASH_TRG		:= 0xC167		; dash trigger distance of the kind
+								; being updated (dash_move parameter)
+WK_DASH_SPD		:= 0xC168		; dash charge speed (same)
+WK_WARP			:= 0xC169		; pending warp (warp_table index + 1)
+WK_CHEST_STR	:= 0xC170		; composed chest message text (24 bytes)
+WK_FLAP_BASE	:= 0xC3A0		; flappy base ranges: 8 slots x (min, max)
+
 WK_SHOP_ITEM	:= 0xC070		; M9: shop cursor (0 = sword, 1 = herb)
 WK_SHOP_DENY	:= 0xC071		; M9: 1 = the "NOT ENOUGH GOLD." line is up
 WK_TINT			:= 0xC072		; M9: sword tint target colour
@@ -201,11 +221,12 @@ WK_BGM_DESIRED	:= 0xC06F		; song the current area wants (bgm_update)
 
 ; M4: enemy state, ENEMY_MAX records of 16 bytes (M7 layout):
 ; +0 X (u16), +2 attribute Y, +3 type (0 moco, 1 flappy,
-; 2 dashhorn), +4 min X (u16), +6 max X (u16), +8 ground top,
+; 2 dashhorn; VER 1.4: 3 guardian, 4 elder flappy, 5 strong
+; dashhorn), +4 min X (u16), +6 max X (u16), +8 ground top,
 ; +9 aux1 (flappy: base Y; dashhorn: state), +10 aux2 (flappy:
 ; phase; dashhorn: timer), +11 dir (0 = right, 1 = left),
 ; +12 HP, +13 hit-flash / brief invincibility timer (M9),
-; +14 alive (0/1), +15 pad
+; +14 alive (0/1), +15 flappy turnaround countdown (VER 1.4)
 WK_EN_STATE		:= 0xC210
 WK_EN_I			:= 0xC098		; enemy loop index / init scratch
 
@@ -274,8 +295,9 @@ RING_LOOKAHEAD	:= 96			; ring is drawn this far past the window edges
 
 ; M7: areas (see area_table / SPEC2 section 2). VER 1.2 adds
 ; the fifth area (the black corridor) and replaces the bank-2
-; rectangle directory with the tile tables.
-AREA_COUNT		:= 5
+; rectangle directory with the tile tables. VER 1.4 adds the
+; five branch / side areas (ids 5-9, maps in bank 8).
+AREA_COUNT		:= 10
 TILE_ATTR_ADDR	:= 0x8004		; bank 2: tile attribute table (bit0 = solid)
 TILE_FLAT_ADDR	:= 0x8104		; bank 2: tile flat-colour table
 TILEGFX_BANK	:= 4			; ROM bank of the background tile sheet
@@ -325,6 +347,22 @@ MOCO_TILE_B		:= 252			; VER 1.2: enemy second frames
 DASH_TILE_B		:= 253
 FLAPPY_TILE_B	:= 254
 BOLT_TILE		:= 255			; VER 1.2: NULGARDE's abyss bolt
+; VER 1.4 sprite patterns (staged from bank 3 like the other
+; VER 1.2+ tiles; see init_sprites)
+CHEST_TILE		:= 16			; treasure chest, closed
+CHEST_OPEN_TILE	:= 17			; treasure chest, open
+GUARD_TILE		:= 18			; the branch guardian (kind 3)
+GUARD_TILE_B	:= 19
+ELDER_TILE		:= 20			; elder flappy (kind 4)
+ELDER_TILE_B	:= 21
+SDASH_TILE		:= 22			; strong dashhorn (kind 5)
+SDASH_TILE_B	:= 23
+STAL_TILE		:= 24			; falling stalactite (kind 6)
+STAL_WOBBLE_T	:= 40			; stalactite telegraph frames
+STAL_TRIGGER	:= 24			; stalactite trigger distance (dots)
+GUARD_TRIGGER	:= 128			; guardian dash trigger distance
+GUARD_SPEED		:= 5			; guardian charge speed
+CHEST_COUNT		:= 5			; entries in chest_table
 FINAL_DOOR_MIN_X	:= 448		; player X range facing the final door
 FINAL_DOOR_MAX_X	:= 496
 BOSS_TILE_TL	:= 242			; boss tiles live in the PY=15 band
@@ -1505,6 +1543,34 @@ init_sprites::
 		ld			hl, 1152
 		ld			a, BOLT_TILE
 		call		stage_tile
+		; VER 1.4 tiles (bank 3 offsets 1280-2432)
+		ld			hl, 1280
+		ld			a, CHEST_TILE
+		call		stage_tile
+		ld			hl, 1408
+		ld			a, CHEST_OPEN_TILE
+		call		stage_tile
+		ld			hl, 1536
+		ld			a, GUARD_TILE
+		call		stage_tile
+		ld			hl, 1664
+		ld			a, GUARD_TILE_B
+		call		stage_tile
+		ld			hl, 1792
+		ld			a, ELDER_TILE
+		call		stage_tile
+		ld			hl, 1920
+		ld			a, ELDER_TILE_B
+		call		stage_tile
+		ld			hl, 2048
+		ld			a, SDASH_TILE
+		call		stage_tile
+		ld			hl, 2176
+		ld			a, SDASH_TILE_B
+		call		stage_tile
+		ld			hl, 2304
+		ld			a, STAL_TILE
+		call		stage_tile
 		call		write_digit_tiles
 
 		; All 27 planes start as terminators (Y = 216);
@@ -1733,7 +1799,7 @@ wait_vblank::
 ; Backdrop palette index per area (R#7): sky high for the
 ; outdoor areas, cave darkness, tower wall, the void.
 backdrop_table::
-		defb		1, 1, 1, 1, 1
+		defb		1, 1, 1, 1, 1, 1, 1, 1, 1, 1
 
 area_table::
 		defw		256, en_town
@@ -1751,6 +1817,25 @@ area_table::
 		defw		512, en_final
 		defb		3, MAP_FINAL_BANK
 		defw		MAP_FINAL_OFFS
+		; VER 1.4: the cave branches and field side paths
+		; (SPEC2 section 13). Their songs follow their parent
+		; areas: the cave song for the branches, the field
+		; song for the side paths.
+		defw		512, en_cavea
+		defb		2, MAP_CAVEA_BANK
+		defw		MAP_CAVEA_OFFS
+		defw		640, en_caveb
+		defb		2, MAP_CAVEB_BANK
+		defw		MAP_CAVEB_OFFS
+		defw		512, en_cavec
+		defb		2, MAP_CAVEC_BANK
+		defw		MAP_CAVEC_OFFS
+		defw		352, en_hill
+		defb		1, MAP_HILL_BANK
+		defw		MAP_HILL_OFFS
+		defw		352, en_valley
+		defb		1, MAP_VALLEY_BANK
+		defw		MAP_VALLEY_OFFS
 
 ; -----------------------------------------------------------------------------
 ;	Enemy placement tables (M7), one per area. Format: count
@@ -1811,37 +1896,56 @@ en_field::
 		defb		168, 0, 0, 0, 4, 0
 
 en_cave::
-		defb		6
+		defb		8
+		; VER 1.4: placements follow the redesigned hall
+		; (SPEC2 section 13); flappy ranges are the outer
+		; bounds of the random turnaround (span >= 96).
 		; #0 flappy, entrance (ground top 168, centre Y 116)
-		defw		200
+		defw		224
 		defb		116, 1
 		defw		160, 280
 		defb		168, 116, 0, 0, 2, 0
-		; #1 flappy, high ledge (ground top 144, centre Y 92)
-		defw		330
-		defb		92, 1
-		defw		296, 400
-		defb		144, 92, 32, 1, 2, 0
-		; #2 moco, cave valley (top 168)
-		defw		540
+		; #1 flappy, door A shelf (ground top 152, centre 100)
+		defw		344
+		defb		100, 1
+		defw		296, 424
+		defb		152, 100, 32, 1, 2, 0
+		; #2 moco, door B flat (top 168). The patrol
+		; starts 24 dots east of the door B landing
+		; (448): a patrol crossing a warp landing
+		; would hit the player the moment they
+		; return (found by the VER 1.4 stal tour).
+		defw		496
 		defb		152, 0
-		defw		496, 584
+		defw		472, 512
 		defb		168, 0, 0, 0, 2, 0
-		; #3 flappy, high ledge east (ground top 136, centre Y 84)
-		defw		700
-		defb		84, 1
-		defw		680, 728
-		defb		136, 84, 16, 0, 2, 0
-		; #4 flappy, exit flat (ground top 168, centre Y 116)
-		defw		920
-		defb		116, 1
-		defw		880, 990
-		defb		168, 116, 48, 1, 2, 0
-		; #5 moco, exit flat (top 168)
-		defw		950
+		; #3 flappy, east slope (ground top 160, centre 108)
+		defw		696
+		defb		108, 1
+		defw		664, 760
+		defb		160, 108, 16, 0, 2, 0
+		; #4 moco, door C flat (top 168). Patrol
+		; stays west of the door C landing (800)
+		; for the same reason as #2.
+		defw		752
 		defb		152, 0
-		defw		900, 1000
+		defw		728, 776
 		defb		168, 0, 0, 1, 2, 0
+		; #5 flappy, exit rise (ground top 160, centre 108)
+		defw		952
+		defb		108, 1
+		defw		896, 1008
+		defb		160, 108, 48, 1, 2, 0
+		; #6 stalactite, the B-C slope (floor top 152)
+		defw		600
+		defb		16, 6
+		defw		600, 600
+		defb		152, 0, 0, 0, 1, 0
+		; #7 stalactite, the exit rise (floor top 160)
+		defw		920
+		defb		16, 6
+		defw		920, 920
+		defb		160, 0, 0, 0, 1, 0
 
 en_tower::
 		defb		6
@@ -1879,11 +1983,106 @@ en_tower::
 en_final::
 		defb		0
 
+; VER 1.4 branch / side area placements (SPEC2 section 13).
+en_cavea::
+		defb		4
+		; #0 flappy, west rise (ground top 152, centre 100)
+		defw		176
+		defb		100, 1
+		defw		120, 232
+		defb		152, 100, 0, 0, 2, 0
+		; #1 elder flappy, east flat (centre 116)
+		defw		360
+		defb		116, 4
+		defw		320, 424
+		defb		168, 116, 24, 1, 5, 0
+		; #2 moco, chest flat (top 168)
+		defw		448
+		defb		152, 0
+		defw		424, 488
+		defb		168, 0, 0, 1, 2, 0
+		; #3 stalactite, east flat approach (floor top 168)
+		defw		400
+		defb		16, 6
+		defw		400, 400
+		defb		168, 0, 0, 0, 1, 0
+
+en_caveb::
+		defb		4
+		; #0 elder flappy, over the lake (ground 176, centre 124)
+		defw		320
+		defb		124, 4
+		defw		264, 392
+		defb		176, 124, 0, 0, 5, 0
+		; #1 elder flappy, east shore (centre 116)
+		defw		480
+		defb		116, 4
+		defw		448, 560
+		defb		168, 116, 32, 1, 5, 0
+		; #2 moco, east shore (top 168)
+		defw		560
+		defb		152, 0
+		defw		520, 616
+		defb		168, 0, 0, 1, 2, 0
+		; #3 stalactite, west shore (floor top 168)
+		defw		200
+		defb		16, 6
+		defw		200, 200
+		defb		168, 0, 0, 0, 1, 0
+
+en_cavec::
+		defb		3
+		; #0 the GUARDIAN (kind 3), before the good chest
+		defw		400
+		defb		152, 3
+		defw		368, 472
+		defb		168, 0, 0, 1, 12, 0
+		; #1 flappy, west hall (centre 116)
+		defw		200
+		defb		116, 1
+		defw		120, 232
+		defb		168, 116, 16, 0, 2, 0
+		; #2 stalactite, mid hall (floor top 168)
+		defw		288
+		defb		16, 6
+		defw		288, 288
+		defb		168, 0, 0, 0, 1, 0
+
+en_hill::
+		defb		2
+		; #0 moco, summit plateau (top 144)
+		defw		200
+		defb		128, 0
+		defw		176, 256
+		defb		144, 0, 0, 0, 2, 0
+		; #1 moco, west slope (top 160)
+		defw		96
+		defb		144, 0
+		defw		72, 120
+		defb		160, 0, 0, 1, 2, 0
+
+en_valley::
+		defb		2
+		; #0 elder flappy, over the pond (centre 116)
+		defw		160
+		defb		116, 4
+		defw		96, 224
+		defb		168, 116, 0, 0, 5, 0
+		; #1 elder flappy, east rise (ground 152, centre 100)
+		defw		280
+		defb		100, 4
+		defw		232, 336
+		defb		152, 100, 24, 1, 5, 0
+
 ; Per-type data: sprite tile (PX) and kill gold (SPEC2 section 4).
 enemy_tile_table::
 		defb		2, 240, 241			; moco, flappy, dashhorn (M8: PY15 band)
+		defb		18, 20, 22			; VER 1.4: guardian, elder flappy, strong dashhorn
+		defb		24					; VER 1.4: falling stalactite
 enemy_gold_table::
 		defb		10, 15, 20			; moco, flappy, dashhorn
+		defb		150, 40, 60			; VER 1.4: guardian, elder flappy, strong dashhorn
+		defb		0					; VER 1.4: a stalactite pays nothing
 ; Sword damage per sword level (SPEC2 section 4): Lv1..Lv4.
 sword_dmg_table::
 		defb		1, 2, 3, 5
@@ -1892,13 +2091,119 @@ sword_dmg_table::
 ; placement tables carry the same values; this table rules).
 ; With the sword damage above: moco / flappy fall in 2 hits
 ; at Lv1 and 1 hit from Lv2 on; the dashhorn takes 4 / 2 /
-; 2 / 1 hits at Lv1 / Lv2 / Lv3 / Lv4.
+; 2 / 1 hits at Lv1 / Lv2 / Lv3 / Lv4. VER 1.4 kinds: the
+; guardian (12: a branch mini-boss, below VALG's boss-class
+; HP), the elder flappy (5) and the strong dashhorn (8).
 enemy_hp_table::
-		defb		2, 2, 4
+		defb		2, 2, 4, 12, 5, 8, 1
 ; Sword upgrade prices (M9, SPEC2 section 4): the price of
 ; going from level (index + 1) to the next: Lv1->2, 2->3, 3->4.
 sword_price_table::
 		defw		100, 300, 800
+
+; -----------------------------------------------------------------------------
+;	VER 1.4: door / path warps (SPEC2 section 13.2). Entry
+;	(9 bytes): source area, key (0 = UP, 1 = DOWN), source X
+;	range (min, max: the warp fires while the grounded
+;	player's left edge is inside), destination area,
+;	destination X. The destination Y and camera are derived
+;	from the destination column top by do_warp. The table
+;	ends with a 0xFF source byte.
+; -----------------------------------------------------------------------------
+warp_table::
+		; cave hall door A <-> the crystal grotto
+		defb		2, 0
+		defw		248, 272
+		defb		5
+		defw		32
+		defb		5, 0
+		defw		0, 28
+		defb		2
+		defw		264
+		; cave hall door B <-> the underground lake
+		defb		2, 0
+		defw		432, 464
+		defb		6
+		defw		32
+		defb		6, 0
+		defw		0, 28
+		defb		2
+		defw		448
+		; cave hall door C <-> the fallen pillars
+		defb		2, 0
+		defw		784, 816
+		defb		7
+		defw		32
+		defb		7, 0
+		defw		0, 28
+		defb		2
+		defw		800
+		; field path 1 <-> the hilltop (UP out, DOWN back)
+		defb		1, 0
+		defw		484, 516
+		defb		8
+		defw		24
+		defb		8, 1
+		defw		8, 40
+		defb		1
+		defw		504
+		; field path 2 <-> the valley shore (DOWN out, UP back)
+		defb		1, 1
+		defw		1132, 1164
+		defb		9
+		defw		24
+		defb		9, 0
+		defw		8, 40
+		defb		1
+		defw		1152
+		defb		0xFF
+
+; -----------------------------------------------------------------------------
+;	VER 1.4: treasure chests (SPEC2 section 13.3). Entry
+;	(8 bytes): area, opened-flag bit in WK_CHEST_OPEN,
+;	world X (u16), ground top, kind (0 = gold, 1 = life
+;	herb), gold amount (u16; unused for the herb), pad.
+;	At most one chest per area. The gold chests total
+;	100 + 250 + 100 = 450 G; the two herbs are worth the
+;	150 G shop price each but pay out in HP, not coin.
+; -----------------------------------------------------------------------------
+chest_table::
+		; 8 bytes per entry: area, flag bit, X (word),
+		; ground top, kind (0 gold / 1 herb), amount
+		; (word). chest_resolve strides 8 -- a trailing
+		; pad byte here once made every entry 9 bytes
+		; and no chest ever resolved (VER 1.4 diag7).
+		; #0 the crystal grotto: 100 G
+		defb		5, 0
+		defw		472
+		defb		168, 0
+		defw		100
+		; #1 the underground lake: a life herb
+		defb		6, 1
+		defw		600
+		defb		168, 1
+		defw		0
+		; #2 the fallen pillars, behind the guardian: 250 G
+		defb		7, 2
+		defw		472
+		defb		168, 0
+		defw		250
+		; #3 the hilltop summit: 100 G
+		defb		8, 3
+		defw		216
+		defb		144, 0
+		defw		100
+		; #4 the valley shore: a life herb
+		defb		9, 4
+		defw		328
+		defb		152, 1
+		defw		0
+
+; VER 1.4: initial turnaround re-roll countdowns per enemy
+; slot (staggered so a screenful of flappies does not change
+; its ranges in lockstep).
+flap_count_table::
+		defb		67, 131, 89, 173, 113, 149, 97, 191
 
 ; Flappy vertical sine, 64 phases, amplitude 16 dots.
 sine_table::
@@ -2039,6 +2344,11 @@ load_area::
 		jr			nz, la_col_loop
 		pop			hl				; enemy table
 		call		init_enemies
+		; VER 1.4: resolve this area's chest (if any) and
+		; stir the frame counter into the flappy RNG, so
+		; the turnaround pattern differs from visit to visit
+		call		chest_resolve
+		call		rng_stir
 		; progress flags: cave / tower reached
 		ld			a, [WK_AREA]
 		cp			a, 2
@@ -2107,6 +2417,50 @@ init_enemies::
 		pop			hl
 		ld			a, 1
 		ld			[de], a		; alive = 1
+		; VER 1.4: a flappy kind (1 / 4) remembers its
+		; placement range in WK_FLAP_BASE -- the outer
+		; bounds the random turnaround never crosses --
+		; and starts with a staggered re-roll countdown
+		; in record +15.
+		push		de				; record + 14
+		ld			h, d
+		ld			l, e
+		ld			bc, -11
+		add			hl, bc			; record + 3 (type)
+		ld			a, [hl]
+		cp			a, 1
+		jr			z, ie_flap
+		cp			a, 4
+		jr			nz, ie_flap_done
+	ie_flap:
+		ld			h, d
+		ld			l, e
+		ld			bc, -10
+		add			hl, bc			; record + 4 (min X)
+		ld			a, [WK_EN_I]
+		add			a, a
+		add			a, a			; slot * 4
+		ld			e, a
+		ld			d, 0
+		push		hl
+		ld			hl, WK_FLAP_BASE
+		add			hl, de
+		ex			de, hl			; DE = base entry
+		pop			hl
+		ld			bc, 4
+		ldir					; base min / max saved
+		ld			a, [WK_EN_I]
+		ld			e, a
+		ld			d, 0
+		ld			hl, flap_count_table
+		add			hl, de
+		ld			b, [hl]			; B = initial countdown
+		pop			hl				; record + 14
+		push		hl
+		inc			hl				; record + 15
+		ld			[hl], b
+	ie_flap_done:
+		pop			de
 		jr			ie_next
 	ie_dead:
 		ld			hl, 14
@@ -2118,7 +2472,7 @@ init_enemies::
 		inc			a
 		ld			[WK_EN_I], a
 		cp			a, ENEMY_MAX
-		jr			nz, ie_loop
+		jp			nz, ie_loop		; (jp: the VER 1.4 flappy block outgrew jr range)
 		ret
 		endscope
 
@@ -2245,6 +2599,280 @@ apply_damage::
 		endscope
 
 ; -----------------------------------------------------------------------------
+;	VER 1.4: the flappy RNG. A 16-bit Galois LFSR (polynomial
+;	0xB400, period 65535) in WK_RNG; each call steps it twice
+;	and returns the XOR of its two bytes. Seeded at start_game
+;	from WK_FRAME (the title wait -- player timing) and
+;	stirred at every load_area, so a fresh power-on never
+;	replays the same sequence. A test harness may poke
+;	WK_RNG (0xC160) with a known value to make every later
+;	draw deterministic.
+;	out) A = random byte. Clobbers A, HL.
+; -----------------------------------------------------------------------------
+		scope		sc_rng_next
+rng_next::
+		ld			hl, [WK_RNG]
+		call		rng_step
+		call		rng_step
+		ld			[WK_RNG], hl
+		ld			a, h
+		xor			a, l
+		ret
+	rng_step:
+		srl			h
+		rr			l
+		ret			nc				; no tap: done
+		ld			a, h
+		xor			a, 0xB4
+		ld			h, a
+		ret
+		endscope
+
+; -----------------------------------------------------------------------------
+;	VER 1.4: stir the frame counter into the RNG state
+;	(called at every load_area). Clobbers A, HL.
+; -----------------------------------------------------------------------------
+		scope		sc_rng_stir
+rng_stir::
+		ld			hl, [WK_RNG]
+		ld			a, [WK_FRAME]
+		xor			a, l
+		ld			l, a
+		ld			a, [WK_FRAME]
+		rlca
+		rlca
+		xor			a, h
+		ld			h, a
+		ld			a, h
+		or			a, l
+		jr			nz, rs_ok		; never leave the LFSR at 0
+		ld			hl, 0xACE1
+	rs_ok:
+		ld			[WK_RNG], hl
+		ret
+		endscope
+
+; -----------------------------------------------------------------------------
+;	VER 1.4: the falling stalactite (kind 6, SPEC2 13.7).
+;	State (aux1): 0 hanging, 1 wobbling (the telegraph --
+;	STAL_WOBBLE_T frames, the sprite shakes via
+;	update_sprite), 2 falling (vy in aux2, gravity up to
+;	MAX_FALL_VY). It shatters when its bottom reaches the
+;	floor top in record +8. Contact damage and sword hits
+;	ride the shared code after the dispatch: the record Y
+;	is its live position, and with HP 1 a sword hit breaks
+;	it in mid-fall; hanging, it sits above sword reach, so
+;	it cannot be broken in place -- no special-casing.
+;	In) IX = state record.
+; -----------------------------------------------------------------------------
+		scope		sc_stalactite_move
+stalactite_move::
+		ld			a, [ix + 9]		; state
+		or			a, a
+		jr			z, sm_hang
+		cp			a, 1
+		jr			z, sm_wobble
+		; --- falling: accelerate, move, test the floor ---
+		ld			a, [ix + 10]	; vy
+		cp			a, MAX_FALL_VY
+		jr			nc, sm_fall_go
+		inc			a
+		ld			[ix + 10], a
+	sm_fall_go:
+		ld			b, a
+		ld			a, [ix + 2]		; attribute Y
+		add			a, b
+		ld			[ix + 2], a
+		add			a, 16			; bottom edge
+		cp			a, [ix + 8]		; floor top
+		ret			c				; still airborne
+		ld			[ix + 14], 0	; shatter on the floor
+		ld			a, SE_BHIT
+		jp			se_start
+	sm_wobble:
+		ld			a, [ix + 10]
+		dec			a
+		ld			[ix + 10], a
+		ret			nz
+		ld			[ix + 9], 2		; let go
+		ld			[ix + 10], 0	; vy = 0
+		ret
+	sm_hang:
+		; trigger: |player X - stalactite X| <= STAL_TRIGGER
+		ld			hl, [WK_PLAYER_X]
+		ld			e, [ix + 0]
+		ld			d, [ix + 1]
+		or			a, a
+		sbc			hl, de			; HL = signed distance
+		bit			7, h
+		jr			z, sm_dist_ok	; >= 0 already
+		ld			a, l
+		cpl
+		ld			l, a
+		ld			a, h
+		cpl
+		ld			h, a
+		inc			hl				; HL = |distance|
+	sm_dist_ok:
+		ld			a, h
+		or			a, a
+		ret			nz				; 256+ dots away
+		ld			a, l
+		cp			a, STAL_TRIGGER + 1
+		ret			nc				; out of trigger range
+		ld			[ix + 9], 1		; start wobbling
+		ld			[ix + 10], STAL_WOBBLE_T
+		ret
+		endscope
+
+; -----------------------------------------------------------------------------
+;	VER 1.4: re-roll one flappy's turnaround range inside its
+;	placement bounds (WK_FLAP_BASE + slot * 4; SPEC2 13.5).
+;	Two shrink amounts (0-28 dots per side, steps of 4) are
+;	drawn and then reduced until the remaining span is at
+;	least 48 dots, so any placement span stays safe. The
+;	sine phase jumps a little too, and the countdown (record
+;	+15) restarts at 150-213 frames. In) IX = the record,
+;	WK_EN_I = its slot. Clobbers A, BC, DE, HL.
+; -----------------------------------------------------------------------------
+		scope		sc_flap_reroll
+flap_reroll::
+		ld			a, [WK_EN_I]
+		add			a, a
+		add			a, a			; slot * 4
+		ld			e, a
+		ld			d, 0
+		ld			hl, WK_FLAP_BASE
+		add			hl, de
+		ld			e, [hl]
+		inc			hl
+		ld			d, [hl]			; DE = base min
+		inc			hl
+		ld			c, [hl]
+		inc			hl
+		ld			b, [hl]			; BC = base max
+		push		de				; base min
+		push		bc				; base max
+		ld			l, c
+		ld			h, b
+		or			a, a
+		sbc			hl, de			; HL = base span
+		ld			[WK_T1], hl
+		call		rng_next
+		and			a, 0x07
+		add			a, a
+		add			a, a
+		ld			[WK_T2], a		; shrinkL = 0..28 step 4
+		call		rng_next
+		and			a, 0x07
+		add			a, a
+		add			a, a
+		ld			b, a			; B = shrinkR
+		ld			a, [WK_T2]
+		ld			c, a			; C = shrinkL
+	fr_fit:
+		ld			a, c
+		or			a, b
+		jr			z, fr_apply		; nothing left to give back
+		ld			hl, [WK_T1]
+		ld			a, c
+		add			a, b			; total shrink (<= 56)
+		ld			e, a
+		ld			d, 0
+		or			a, a
+		sbc			hl, de			; remaining span
+		ld			de, 48
+		or			a, a
+		sbc			hl, de
+		jr			nc, fr_apply	; remaining >= 48: good
+		ld			a, c
+		or			a, a
+		jr			z, fr_r_only
+		sub			a, 4
+		ld			c, a
+	fr_r_only:
+		ld			a, b
+		or			a, a
+		jr			z, fr_fit
+		sub			a, 4
+		ld			b, a
+		jr			fr_fit
+	fr_apply:
+		pop			hl				; base max
+		ld			e, b
+		ld			d, 0
+		or			a, a
+		sbc			hl, de			; new max = base max - shrinkR
+		ld			[ix + 6], l
+		ld			[ix + 7], h
+		pop			hl				; base min
+		ld			e, c
+		ld			d, 0
+		add			hl, de			; new min = base min + shrinkL
+		ld			[ix + 4], l
+		ld			[ix + 5], h
+		call		rng_next
+		and			a, 0x0F
+		ld			b, a
+		ld			a, [ix + 10]	; sine phase
+		add			a, b
+		ld			[ix + 10], a
+		call		rng_next
+		and			a, 0x3F
+		add			a, 150
+		ld			[ix + 15], a	; next re-roll in 150-213 frames
+		ret
+		endscope
+
+; -----------------------------------------------------------------------------
+;	VER 1.4: resolve the current area's chest (if any) into
+;	WK_CH_IDX / WK_CH_X / WK_CH_TOP / WK_CH_OPEN. Called by
+;	load_area. Clobbers A, BC, DE, HL.
+; -----------------------------------------------------------------------------
+		scope		sc_chest_resolve
+chest_resolve::
+		ld			a, 0xFF
+		ld			[WK_CH_IDX], a
+		ld			hl, chest_table
+		ld			b, CHEST_COUNT
+		ld			c, 0			; C = chest index
+	cr_loop:
+		ld			a, [hl]			; entry area
+		ld			d, a
+		ld			a, [WK_AREA]
+		cp			a, d
+		jr			z, cr_found
+		ld			de, 8
+		add			hl, de
+		inc			c
+		djnz		cr_loop
+		ret
+	cr_found:
+		ld			a, c
+		ld			[WK_CH_IDX], a
+		inc			hl				; skip the flag bit
+		inc			hl				; X low byte
+		ld			e, [hl]
+		inc			hl
+		ld			d, [hl]			; DE = chest X
+		inc			hl				; ground top
+		ld			[WK_CH_X], de
+		ld			a, [hl]
+		ld			[WK_CH_TOP], a
+		ld			e, c
+		ld			d, 0
+		ld			hl, bit_mask_table
+		add			hl, de
+		ld			a, [WK_CHEST_OPEN]
+		and			a, [hl]
+		ld			[WK_CH_OPEN], a	; nonzero = already opened
+		ret
+		endscope
+
+bit_mask_table::
+		defb		1, 2, 4, 8, 16, 32, 64, 128
+
+; -----------------------------------------------------------------------------
 ;	Enemy update (M4, generalised in M7): per-type movement,
 ;	sword hits, contact damage.
 ;	Movement is dispatched on the record's type byte:
@@ -2295,13 +2923,35 @@ update_enemies::
 		dec			a
 		ld			[ix + 13], a
 	ue_flash_done:
-		; --- per-type movement ---
+		; --- per-type movement (VER 1.4 dispatch) ---
 		ld			a, [ix + 3]
 		or			a, a
 		jr			z, ue_moco
 		cp			a, 1
 		jr			z, ue_flappy
+		cp			a, 4
+		jr			z, ue_flappy	; elder flappy flies the same
+		cp			a, 6
+		jr			z, ue_stal
+		cp			a, 3
+		jr			z, ue_guard
+		; kinds 2 and 5: the dash family at the base stats
+		ld			a, DASH_TRIGGER
+		ld			[WK_DASH_TRG], a
+		ld			a, DASH_SPEED
+		ld			[WK_DASH_SPD], a
 		call		dash_move
+		jr			ue_hit
+	ue_guard:
+		; kind 3: the guardian -- a bigger dash (SPEC2 13.4)
+		ld			a, GUARD_TRIGGER
+		ld			[WK_DASH_TRG], a
+		ld			a, GUARD_SPEED
+		ld			[WK_DASH_SPD], a
+		call		dash_move
+		jr			ue_hit
+	ue_stal:
+		call		stalactite_move
 		jr			ue_hit
 	ue_moco:
 		call		patrol_move
@@ -2320,6 +2970,15 @@ update_enemies::
 		ld			a, [ix + 9]		; base Y
 		add			a, [hl]			; + sine (signed; wraps mod 256)
 		ld			[ix + 2], a
+		; VER 1.4: the random turnaround countdown (record
+		; +15); at zero the patrol range is re-rolled inside
+		; the placement bounds, so the turn points wander
+		ld			a, [ix + 15]
+		dec			a
+		ld			[ix + 15], a
+		jr			nz, ue_hit
+		call		flap_reroll
+		jr			ue_hit
 	ue_hit:
 		; --- sword hit test ---
 		ld			a, [WK_ATK_T]
@@ -3605,19 +4264,24 @@ dash_move::
 		sbc			hl, de
 		bit			0, [ix + 11]
 		jr			nz, dm_trig_l
-		; facing right: distance must be +1..+DASH_TRIGGER
+		; facing right: distance must be +1..+WK_DASH_TRG
+		; (VER 1.4: the trigger distance is per-kind, set by
+		; the update_enemies dispatch before the call)
 		ld			a, h
 		or			a, a
 		ret			nz				; >= 256 or negative (sign in H)
 		ld			a, l
 		or			a, a
 		ret			z				; 0: overlapping, not "in front"
-		cp			a, DASH_TRIGGER + 1
-		ret			nc
+		ld			b, a			; B = distance
+		ld			a, [WK_DASH_TRG]
+		inc			a
+		cp			a, b
+		ret			c				; distance > trigger: no charge
 		jr			dm_trigger
 	dm_trig_l:
-		; facing left: distance must be -1..-DASH_TRIGGER,
-		; i.e. enemy X - player X in 1..DASH_TRIGGER
+		; facing left: distance must be -1..-WK_DASH_TRG,
+		; i.e. enemy X - player X in 1..WK_DASH_TRG
 		ld			a, h
 		cp			a, 0xFF
 		ret			nz				; not a small negative
@@ -3626,8 +4290,11 @@ dash_move::
 		inc			a				; A = -(distance) = enemy - player
 		or			a, a
 		ret			z
-		cp			a, DASH_TRIGGER + 1
-		ret			nc
+		ld			b, a
+		ld			a, [WK_DASH_TRG]
+		inc			a
+		cp			a, b
+		ret			c
 	dm_trigger:
 		ld			a, 1
 		ld			[ix + 9], a		; wind-up
@@ -3639,7 +4306,9 @@ dash_move::
 		ld			d, [ix + 1]		; DE = X
 		bit			0, [ix + 11]
 		jr			nz, dm_ch_l
-		ld			hl, DASH_SPEED
+		ld			a, [WK_DASH_SPD]	; VER 1.4: per-kind speed
+		ld			l, a
+		ld			h, 0
 		add			hl, de
 		ex			de, hl			; DE = X + speed
 		ld			l, [ix + 6]
@@ -3652,7 +4321,9 @@ dash_move::
 		ld			[ix + 11], 1
 		jr			dm_ch_end
 	dm_ch_l:
-		ld			hl, DASH_SPEED
+		ld			a, [WK_DASH_SPD]
+		ld			l, a
+		ld			h, 0
 		ex			de, hl
 		or			a, a
 		sbc			hl, de			; HL = X - speed
@@ -4243,6 +4914,44 @@ update_player::
 		ret			nz				; message opened: freeze this frame
 	door_done:
 
+		; --- treasure chest (VER 1.4): the same UP edge ---
+		ld			a, [WK_KEYS_PREV]
+		ld			b, a
+		ld			a, [WK_KEYS]
+		cpl
+		and			a, b			; A = newly pressed row-8 bits
+		bit			6, a			; UP
+		jr			z, chest_done
+		call		try_chest
+		ld			a, [WK_MSG]
+		or			a, a
+		ret			nz				; message opened: freeze this frame
+	chest_done:
+
+		; --- door / path warps (VER 1.4): UP and DOWN edges.
+		; The switch itself runs at the end of update_player
+		; (WK_WARP, next to WK_EXIT). ---
+		ld			a, [WK_KEYS_PREV]
+		ld			b, a
+		ld			a, [WK_KEYS]
+		cpl
+		and			a, b
+		bit			6, a			; UP
+		jr			z, warp_up_done
+		xor			a, a			; key 0 = UP
+		call		try_warp
+	warp_up_done:
+		ld			a, [WK_KEYS_PREV]
+		ld			b, a
+		ld			a, [WK_KEYS]
+		cpl
+		and			a, b
+		bit			5, a			; DOWN
+		jr			z, warp_dn_done
+		ld			a, 1			; key 1 = DOWN
+		call		try_warp
+	warp_dn_done:
+
 		; --- sword attack (M4) ---
 		; The swing lasts ATK_FRAMES frames. While it runs,
 		; walking and turning are locked (jumping stays free),
@@ -4319,10 +5028,17 @@ update_player::
 		; --- area exit (M7): a move routine that ran into an
 		; area edge with a neighbour on the other side left a
 		; request in WK_EXIT; perform the switch now, with
-		; the frame's physics settled. ---
+		; the frame's physics settled. VER 1.4: a door /
+		; path warp request (WK_WARP) is performed the same
+		; way. ---
 		ld			a, [WK_EXIT]
 		or			a, a
+		jr			nz, up_exit
+		ld			a, [WK_WARP]
+		or			a, a
 		ret			z
+		jp			do_warp
+	up_exit:
 		jp			do_transition
 		endscope
 
@@ -4374,6 +5090,131 @@ do_transition::
 		ld			[WK_PLAYER_VY], a
 		ld			[WK_ATK_T], a
 		ld			[WK_EXIT], a
+		ld			a, 1
+		ld			[WK_ON_GROUND], a
+		jp			reset_ring_current
+		endscope
+
+; -----------------------------------------------------------------------------
+;	VER 1.4: try a door / path warp (SPEC2 13.2). Called on
+;	an UP or DOWN key edge with the key in A (0 = UP,
+;	1 = DOWN). Sets WK_WARP (entry index + 1) when the
+;	player is grounded inside a warp entry of the current
+;	area for that key; update_player performs the switch
+;	at its end via do_warp, next to WK_EXIT.
+; -----------------------------------------------------------------------------
+		scope		sc_try_warp
+try_warp::
+		ld			[WK_T1], a		; the key
+		ld			a, [WK_ON_GROUND]
+		or			a, a
+		ret			z				; airborne
+		ld			hl, warp_table
+		ld			[WK_T2], hl		; entry cursor
+		ld			c, 0			; C = entry index
+	tw_loop:
+		ld			hl, [WK_T2]
+		ld			a, [hl]			; source area (0xFF = end)
+		cp			a, 0xFF
+		ret			z
+		ld			b, a
+		ld			a, [WK_AREA]
+		cp			a, b
+		jr			nz, tw_next
+		inc			hl
+		ld			a, [hl]			; the entry's key
+		ld			b, a
+		ld			a, [WK_T1]
+		cp			a, b
+		jr			nz, tw_next
+		inc			hl				; min X
+		ld			e, [hl]
+		inc			hl
+		ld			d, [hl]			; DE = min X
+		inc			hl				; max X
+		push		hl
+		ld			hl, [WK_PLAYER_X]
+		or			a, a
+		sbc			hl, de
+		pop			hl
+		jr			c, tw_next		; player left of the range
+		ld			e, [hl]
+		inc			hl
+		ld			d, [hl]			; DE = max X
+		push		hl
+		ld			hl, [WK_PLAYER_X]
+		or			a, a
+		sbc			hl, de
+		pop			hl
+		jr			z, tw_fire		; exactly at max: inside
+		jr			nc, tw_next		; player right of the range
+	tw_fire:
+		ld			a, c
+		inc			a
+		ld			[WK_WARP], a
+		ret
+	tw_next:
+		ld			hl, [WK_T2]
+		ld			de, 9
+		add			hl, de
+		ld			[WK_T2], hl
+		inc			c
+		jr			tw_loop
+		endscope
+
+; -----------------------------------------------------------------------------
+;	VER 1.4: perform a pending door / path warp. The
+;	destination Y comes from the destination column's top,
+;	so a warp can land on any ground height (the edge
+;	transitions all land on top-168 flats); the facing is
+;	kept. The ring is rebuilt around the landing point by
+;	reset_ring_current, as with the edge transitions.
+; -----------------------------------------------------------------------------
+		scope		sc_do_warp
+do_warp::
+		ld			a, [WK_WARP]
+		dec			a				; warp_table index
+		ld			l, a
+		ld			h, 0
+		add			hl, hl
+		add			hl, hl
+		add			hl, hl			; index * 8
+		ld			e, a
+		ld			d, 0
+		add			hl, de			; index * 9 (entry size)
+		ld			de, warp_table
+		add			hl, de
+		ld			de, 6
+		add			hl, de			; +6: destination area
+		ld			a, [hl]
+		inc			hl
+		ld			e, [hl]
+		inc			hl
+		ld			d, [hl]			; DE = destination X
+		push		de
+		call		load_area		; (A = destination area)
+		pop			hl				; HL = destination X
+		ld			[WK_PLAYER_X], hl
+		srl			h
+		rr			l
+		srl			h
+		rr			l
+		srl			h
+		rr			l				; HL = destination column
+		ld			a, l
+		call		col_top			; A = the column's top
+		cp			a, 0xFF
+		jr			z, dw_flat		; no solid tile: use the flat
+		sub			a, 16
+		jr			dw_set_y
+	dw_flat:
+		ld			a, GROUND_Y
+	dw_set_y:
+		ld			[WK_PLAYER_Y], a
+		xor			a, a
+		ld			[WK_PLAYER_VY], a
+		ld			[WK_ATK_T], a
+		ld			[WK_WARP], a
 		ld			a, 1
 		ld			[WK_ON_GROUND], a
 		jp			reset_ring_current
@@ -4641,6 +5482,23 @@ update_sprite::
 		ld			a, [hl]
 		ld			[WK_T1], a
 		pop			hl
+		; VER 1.4: a wobbling stalactite (kind 6, state 1)
+		; shakes one dot either side of its anchor -- the
+		; visible telegraph before it falls
+		ld			a, [ix + 3]
+		cp			a, 6
+		jr			nz, es_nowob
+		ld			a, [ix + 9]
+		cp			a, 1
+		jr			nz, es_nowob
+		ld			a, [WK_FRAME]
+		and			a, 0x02
+		jr			z, es_wob_l
+		inc			hl
+		jr			es_nowob
+	es_wob_l:
+		dec			hl
+	es_nowob:
 		ld			c, l
 		ld			a, h
 		and			a, 0x03
@@ -4654,29 +5512,56 @@ update_sprite::
 		; VER 1.2: second frames. The moco bobs and the
 		; dashhorn's legs move with their world X (one frame
 		; per 4 dots); the flappy's wings follow its sine
-		; phase (a flap every 8 phase steps).
+		; phase (a flap every 8 phase steps). VER 1.4: the
+		; guardian and strong dashhorn share the ground
+		; rule, the elder flappy the wing rule; the
+		; stalactite has no second frame.
 		ld			a, [ix + 3]
 		or			a, a
 		jr			z, es_anim_ground	; moco
 		cp			a, 2
 		jr			z, es_anim_ground	; dashhorn
+		cp			a, 3
+		jr			z, es_anim_ground	; guardian
+		cp			a, 5
+		jr			z, es_anim_ground	; strong dashhorn
 		cp			a, 1
+		jr			z, es_anim_flap
+		cp			a, 4
 		jr			nz, es_anim_done
+	es_anim_flap:
 		ld			a, [ix + 10]	; flappy phase
 		and			a, 0x08
 		jr			z, es_anim_done
+		ld			a, [ix + 3]
+		cp			a, 4
+		jr			z, es_af_elder
 		ld			a, FLAPPY_TILE_B
-		ld			[WK_T1], a
-		jr			es_anim_done
+		jr			es_anim_set
+	es_af_elder:
+		ld			a, ELDER_TILE_B
+		jr			es_anim_set
 	es_anim_ground:
 		ld			a, [ix + 0]		; world X low byte
 		and			a, 0x04
 		jr			z, es_anim_done
 		ld			a, [ix + 3]
 		or			a, a
+		jr			z, es_ag_moco
+		cp			a, 3
+		jr			z, es_ag_guard
+		cp			a, 5
+		jr			z, es_ag_sdash
+		ld			a, DASH_TILE_B	; kind 2
+		jr			es_anim_set
+	es_ag_moco:
 		ld			a, MOCO_TILE_B
-		jr			z, es_anim_set
-		ld			a, DASH_TILE_B
+		jr			es_anim_set
+	es_ag_guard:
+		ld			a, GUARD_TILE_B
+		jr			es_anim_set
+	es_ag_sdash:
+		ld			a, SDASH_TILE_B
 	es_anim_set:
 		ld			[WK_T1], a
 	es_anim_done:
@@ -5048,10 +5933,48 @@ update_sprite::
 		call		emit_plane
 		ld			[WK_T2], hl
 
-		; --- plane 25: innkeeper NPC (M5), town area only (M7) ---
+		; --- plane 25: innkeeper NPC (M5), town area only (M7);
+		; VER 1.4: in any other area that has one, the area's
+		; treasure chest rides the same plane ---
 		ld			a, [WK_AREA]
 		or			a, a
-		jr			nz, npc_hide2
+		jr			z, npc_town
+		ld			a, [WK_CH_IDX]
+		cp			a, 0xFF
+		jp			z, npc_hide2	; no chest in this area (jp: chest block grew the gap)
+		ld			hl, [WK_CH_X]
+		ld			de, [WK_CAMX]
+		or			a, a
+		sbc			hl, de			; HL = screen X (signed)
+		push		hl
+		ld			de, 16
+		add			hl, de			; t = screen X + 16
+		ld			a, h
+		or			a, l
+		jr			z, npc_hide_p	; t == 0: fully off the left edge
+		ld			de, 272
+		or			a, a
+		sbc			hl, de
+		jr			nc, npc_hide_p	; t >= 272: fully off either edge
+		pop			hl				; HL = screen X
+		ld			c, l
+		ld			a, h
+		and			a, 0x03
+		ld			d, a
+		ld			b, 0x00
+		ld			a, [WK_CH_OPEN]
+		or			a, a
+		ld			e, CHEST_TILE
+		jr			z, npc_chest_emit
+		ld			e, CHEST_OPEN_TILE
+	npc_chest_emit:
+		ld			a, [WK_CH_TOP]
+		sub			a, 16			; stands on its ground
+		ld			hl, [WK_T2]
+		call		emit_plane
+		ld			[WK_T2], hl
+		jr			npc_done
+	npc_town:
 		ld			hl, NPC_X
 		ld			de, [WK_CAMX]
 		or			a, a
@@ -5671,6 +6594,184 @@ try_shop::
 		call		msg_draw
 		ld			a, 1
 		ld			[WK_MSG], a
+		ret
+		endscope
+
+; -----------------------------------------------------------------------------
+;	VER 1.4: try to open the area's treasure chest (SPEC2
+;	13.3). Called on an UP key edge; the conditions mirror
+;	the inn talk (grounded, not mid-swing), with the feet
+;	on the chest's own ground and the player within 12
+;	dots of it. The opened bit is set in WK_CHEST_OPEN at
+;	once (it reaches the save record the next time the
+;	inn writes one). A gold chest pays its amount; a herb
+;	chest raises max HP by HERB_HP_UP and heals fully
+;	(the shop rule), or pays HERB_PRICE gold when max HP
+;	is already at the cap.
+; -----------------------------------------------------------------------------
+		scope		sc_try_chest
+try_chest::
+		ld			a, [WK_CH_IDX]
+		cp			a, 0xFF
+		ret			z				; no chest in this area
+		ld			a, [WK_CH_OPEN]
+		or			a, a
+		ret			nz				; already opened
+		ld			a, [WK_ON_GROUND]
+		or			a, a
+		ret			z				; airborne
+		ld			a, [WK_PLAYER_Y]
+		add			a, 16			; feet line
+		ld			b, a
+		ld			a, [WK_CH_TOP]
+		cp			a, b
+		ret			nz				; not on the chest's ground
+		ld			a, [WK_ATK_T]
+		or			a, a
+		ret			nz				; mid-swing
+		ld			hl, [WK_PLAYER_X]
+		ld			de, [WK_CH_X]
+		or			a, a
+		sbc			hl, de			; HL = player - chest (signed)
+		bit			7, h
+		jr			z, tc_dist_ok
+		ld			a, l
+		cpl
+		ld			l, a
+		ld			a, h
+		cpl
+		ld			h, a
+		inc			hl				; HL = |distance|
+	tc_dist_ok:
+		ld			a, h
+		or			a, a
+		ret			nz				; 256+ dots away
+		ld			a, l
+		cp			a, 13
+		ret			nc				; more than 12 dots away
+		; --- open it: the flag bit goes in first ---
+		ld			a, [WK_CH_IDX]
+		ld			e, a
+		ld			d, 0
+		ld			hl, bit_mask_table
+		add			hl, de
+		ld			a, [WK_CHEST_OPEN]
+		or			a, [hl]
+		ld			[WK_CHEST_OPEN], a
+		ld			a, [hl]
+		ld			[WK_CH_OPEN], a	; the plane shows it open now
+		; --- fetch the kind / amount from the table ---
+		ld			a, [WK_CH_IDX]
+		add			a, a
+		add			a, a
+		add			a, a			; index * 8
+		ld			e, a
+		ld			d, 0
+		ld			hl, chest_table
+		add			hl, de
+		ld			de, 5
+		add			hl, de			; +5: kind
+		ld			a, [hl]
+		inc			hl				; +6: amount
+		ld			e, [hl]
+		inc			hl
+		ld			d, [hl]			; DE = amount
+		or			a, a
+		jr			z, tc_gold
+		; --- a life herb (or its price at the HP cap) ---
+		ld			a, [WK_HPMAX]
+		cp			a, HPMAX_LIMIT
+		jr			nc, tc_herb_gold
+		add			a, HERB_HP_UP
+		ld			[WK_HPMAX], a
+		ld			[WK_HP], a		; full heal, the shop rule
+		ld			a, SE_HEAL
+		call		se_start
+		ld			hl, msg_text_herb
+		jr			tc_show
+	tc_herb_gold:
+		ld			de, HERB_PRICE	; at the cap the herb turns to coin
+	tc_gold:
+		ld			[WK_T1], de		; the amount, for the message
+		ld			hl, [WK_GOLD]
+		add			hl, de
+		push		hl				; the sum
+		ld			de, GOLD_MAX + 1
+		or			a, a
+		sbc			hl, de
+		pop			hl
+		jr			c, tc_gold_ok	; sum < 10000: keep it
+		ld			hl, GOLD_MAX
+	tc_gold_ok:
+		ld			[WK_GOLD], hl
+		ld			a, SE_KILL		; the coin jingle
+		call		se_start
+		call		chest_gold_text
+		ld			hl, WK_CHEST_STR
+	tc_show:
+		ld			[WK_MSG_TEXT], hl
+		xor			a, a
+		ld			[WK_MSG_MODE], a	; plain window mode
+		call		msg_draw
+		ld			a, 1
+		ld			[WK_MSG], a
+		ret
+		endscope
+
+; -----------------------------------------------------------------------------
+;	VER 1.4: compose the gold chest line into WK_CHEST_STR:
+;	"YOU GOT n GOLD!" for the amount in WK_T1 (100-250, so
+;	the decimal conversion is three fixed digits).
+; -----------------------------------------------------------------------------
+		scope		sc_chest_gold_text
+chest_gold_text::
+		ld			hl, msg_text_got	; "YOU GOT "
+		ld			de, WK_CHEST_STR
+	cg_copy:
+		ld			a, [hl]
+		or			a, a
+		jr			z, cg_num
+		ld			[de], a
+		inc			hl
+		inc			de
+		jr			cg_copy
+	cg_num:
+		ld			a, [WK_T1]		; amount (< 256)
+		ld			b, -1
+	cg_h:
+		inc			b
+		sub			a, 100
+		jr			nc, cg_h
+		add			a, 100			; A = remainder, B = hundreds
+		ld			c, a
+		ld			a, b
+		add			a, '0'
+		ld			[de], a
+		inc			de
+		ld			a, c
+		ld			b, -1
+	cg_t:
+		inc			b
+		sub			a, 10
+		jr			nc, cg_t
+		add			a, 10
+		ld			c, a
+		ld			a, b
+		add			a, '0'
+		ld			[de], a
+		inc			de
+		ld			a, c
+		add			a, '0'
+		ld			[de], a
+		inc			de
+		ld			hl, msg_text_gtail	; " GOLD!"
+	cg_tail:
+		ld			a, [hl]
+		ld			[de], a
+		inc			hl
+		inc			de
+		or			a, a
+		jr			nz, cg_tail		; copies the terminator too
 		ret
 		endscope
 
@@ -6791,7 +7892,13 @@ save_write::
 		ld			a, [WK_CLEAR]
 		ld			[hl], a
 		inc			hl
-		ld			b, 18			; +12..+29 reserved, zero-filled
+		; VER 1.4: +12 carries the chest opened bitmask
+		; (SPEC2 13.3); the rest of the reserved field
+		; stays zero-filled, and the checksum covers it
+		ld			a, [WK_CHEST_OPEN]
+		ld			[hl], a
+		inc			hl
+		ld			b, 17			; +13..+29 reserved, zero-filled
 	sw_zero:
 		ld			[hl], 0
 		inc			hl
@@ -7056,6 +8163,7 @@ start_game::
 		ld			[WK_SWORD_LV], a
 		ld			[WK_FLAGS], a
 		ld			[WK_CLEAR], a
+		ld			[WK_CHEST_OPEN], a	; VER 1.4: all chests shut
 		jr			sg_common
 	sg_cont:
 		call		save_validate
@@ -7072,7 +8180,24 @@ start_game::
 		ld			[WK_FLAGS], a
 		ld			a, [WK_SAVBUF + 11]
 		ld			[WK_CLEAR], a
+		ld			a, [WK_SAVBUF + 12]
+		ld			[WK_CHEST_OPEN], a	; VER 1.4: chest flags restored
 	sg_common:
+		; VER 1.4: seed the flappy RNG from the frame
+		; counter -- the title wait is player timing, so
+		; every power-on plays a different pattern
+		ld			a, [WK_FRAME]
+		ld			l, a
+		rlca
+		rlca
+		xor			a, 0x5A
+		ld			h, a
+		ld			a, h
+		or			a, l
+		jr			nz, sg_seed_ok
+		ld			hl, 0xACE1
+	sg_seed_ok:
+		ld			[WK_RNG], hl
 		call		apply_sword_tint	; M9: blade colour of the run's level
 		xor			a, a			; M7: a run always starts in the town
 		call		load_area
@@ -7092,6 +8217,7 @@ start_game::
 		ld			[WK_INHIBIT], a	; M6: the confirm key must not leak in
 		xor			a, a			; M7: no stale exit request
 		ld			[WK_EXIT], a
+		ld			[WK_WARP], a	; VER 1.4: nor a stale warp
 		call		boss_reset		; M8: no boss state survives a run start
 		call		reset_ring_current	; M7: rebuild the town ring now
 		ld			a, 1
@@ -8025,6 +9151,12 @@ ending_rects::
 ; -----------------------------------------------------------------------------
 msg_text_healed::
 		defb		"HEALED! RECORD SAVED.", 0
+msg_text_herb::
+		defb		"LIFE HERB! MAX HP +4!", 0
+msg_text_got::
+		defb		"YOU GOT ", 0
+msg_text_gtail::
+		defb		" GOLD!", 0
 msg_text_saved::
 		defb		"RECORD SAVED. TAKE CARE!", 0
 msg_text_denied::
@@ -8067,7 +9199,7 @@ menu_cont_str::
 clear_str::
 		defb		"CLEARED!", 0
 ver_str::
-		defb		"VER 1.3.1", 0
+		defb		"VER 1.4", 0
 
 ; -----------------------------------------------------------------------------
 ;	Title rectangles (VER 1.3.1: only the menu box is left;
@@ -8091,70 +9223,11 @@ msg_text::
 		defb		"ASTRA INN: 10G FOR FULL HP!", 0
 
 ; -----------------------------------------------------------------------------
-;	Message font (M5): 8x8 dots per glyph, 1 bit per dot
-;	(bit7 = leftmost), for characters 0x20-0x5A. Glyphs not
-;	listed in the generator are blank.
+;	VER 1.4: the message font and the BGM song data moved
+;	to bank 2 (data.asm) -- page 1 outgrew 16 KiB. Their
+;	addresses reach this file through data_tables.inc
+;	(generated from data.sym by build.sh).
 ; -----------------------------------------------------------------------------
-msg_font::
-		defb		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00	; ' ' (0x20)
-		defb		0x00, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x18	; '!' (0x21)
-		defb		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00	; '"' (0x22)
-		defb		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00	; '#' (0x23)
-		defb		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00	; '$' (0x24)
-		defb		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00	; '%' (0x25)
-		defb		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00	; '&' (0x26)
-		defb		0x18, 0x18, 0x30, 0x00, 0x00, 0x00, 0x00, 0x00	; 0x27 (0x27)
-		defb		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00	; '(' (0x28)
-		defb		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00	; ')' (0x29)
-		defb		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00	; '*' (0x2A)
-		defb		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00	; '+' (0x2B)
-		defb		0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x30	; ',' (0x2C)
-		defb		0x00, 0x00, 0x00, 0x3E, 0x3E, 0x00, 0x00, 0x00	; '-' (0x2D)
-		defb		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18	; '.' (0x2E)
-		defb		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00	; '/' (0x2F)
-		defb		0x3C, 0x42, 0x46, 0x4A, 0x52, 0x62, 0x42, 0x3C	; '0' (0x30)
-		defb		0x08, 0x18, 0x28, 0x08, 0x08, 0x08, 0x08, 0x3E	; '1' (0x31)
-		defb		0x3C, 0x42, 0x02, 0x04, 0x08, 0x10, 0x20, 0x7E	; '2' (0x32)
-		defb		0x3C, 0x42, 0x02, 0x1C, 0x02, 0x02, 0x42, 0x3C	; '3' (0x33)
-		defb		0x04, 0x0C, 0x14, 0x24, 0x7E, 0x04, 0x04, 0x04	; '4' (0x34)
-		defb		0x7E, 0x40, 0x7C, 0x02, 0x02, 0x42, 0x3C, 0x00	; '5' (0x35)
-		defb		0x3C, 0x40, 0x40, 0x7C, 0x42, 0x42, 0x3C, 0x00	; '6' (0x36)
-		defb		0x7E, 0x02, 0x04, 0x08, 0x08, 0x08, 0x08, 0x00	; '7' (0x37)
-		defb		0x3C, 0x42, 0x42, 0x3C, 0x42, 0x42, 0x3C, 0x00	; '8' (0x38)
-		defb		0x3C, 0x42, 0x42, 0x3E, 0x02, 0x02, 0x3C, 0x00	; '9' (0x39)
-		defb		0x00, 0x18, 0x18, 0x00, 0x00, 0x18, 0x18, 0x00	; ':' (0x3A)
-		defb		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00	; ';' (0x3B)
-		defb		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00	; '<' (0x3C)
-		defb		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00	; '=' (0x3D)
-		defb		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00	; '>' (0x3E)
-		defb		0x3C, 0x42, 0x02, 0x0E, 0x08, 0x00, 0x08, 0x00	; '?' (0x3F)
-		defb		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00	; '@' (0x40)
-		defb		0x3C, 0x42, 0x42, 0x7E, 0x42, 0x42, 0x42, 0x00	; 'A' (0x41)
-		defb		0x7C, 0x42, 0x42, 0x7C, 0x42, 0x42, 0x7C, 0x00	; 'B' (0x42)
-		defb		0x3C, 0x42, 0x40, 0x40, 0x40, 0x42, 0x3C, 0x00	; 'C' (0x43)
-		defb		0x78, 0x44, 0x42, 0x42, 0x42, 0x44, 0x78, 0x00	; 'D' (0x44)
-		defb		0x7E, 0x40, 0x40, 0x7C, 0x40, 0x40, 0x7E, 0x00	; 'E' (0x45)
-		defb		0x7E, 0x40, 0x40, 0x7C, 0x40, 0x40, 0x40, 0x00	; 'F' (0x46)
-		defb		0x3C, 0x42, 0x40, 0x4E, 0x42, 0x42, 0x3C, 0x00	; 'G' (0x47)
-		defb		0x42, 0x42, 0x42, 0x7E, 0x42, 0x42, 0x42, 0x00	; 'H' (0x48)
-		defb		0x3C, 0x08, 0x08, 0x08, 0x08, 0x08, 0x3C, 0x00	; 'I' (0x49)
-		defb		0x3E, 0x04, 0x04, 0x04, 0x04, 0x44, 0x38, 0x00	; 'J' (0x4A)
-		defb		0x42, 0x44, 0x48, 0x70, 0x48, 0x44, 0x42, 0x00	; 'K' (0x4B)
-		defb		0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x7E, 0x00	; 'L' (0x4C)
-		defb		0x42, 0x66, 0x5A, 0x42, 0x42, 0x42, 0x42, 0x00	; 'M' (0x4D)
-		defb		0x42, 0x62, 0x52, 0x4A, 0x46, 0x42, 0x42, 0x00	; 'N' (0x4E)
-		defb		0x3C, 0x42, 0x42, 0x42, 0x42, 0x42, 0x3C, 0x00	; 'O' (0x4F)
-		defb		0x7C, 0x42, 0x42, 0x7C, 0x40, 0x40, 0x40, 0x00	; 'P' (0x50)
-		defb		0x3C, 0x42, 0x42, 0x42, 0x4A, 0x44, 0x34, 0x00	; 'Q' (0x51)
-		defb		0x7C, 0x42, 0x42, 0x7C, 0x48, 0x44, 0x42, 0x00	; 'R' (0x52)
-		defb		0x3C, 0x42, 0x40, 0x3C, 0x02, 0x42, 0x3C, 0x00	; 'S' (0x53)
-		defb		0x7E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x08, 0x00	; 'T' (0x54)
-		defb		0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x3C, 0x00	; 'U' (0x55)
-		defb		0x42, 0x42, 0x42, 0x42, 0x42, 0x28, 0x10, 0x00	; 'V' (0x56)
-		defb		0x42, 0x42, 0x42, 0x42, 0x5A, 0x66, 0x42, 0x00	; 'W' (0x57)
-		defb		0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x42, 0x00	; 'X' (0x58)
-		defb		0x42, 0x24, 0x18, 0x08, 0x08, 0x08, 0x08, 0x00	; 'Y' (0x59)
-		defb		0x7E, 0x02, 0x04, 0x08, 0x10, 0x20, 0x7E, 0x00	; 'Z' (0x5A)
 
 ; -----------------------------------------------------------------------------
 ;	Sound effect data (M5). Format: mixer (R7), noise period
@@ -8278,202 +9351,3 @@ sed_bhit::
 		defb		0x78, 0x00, 3, 0
 		defb		0xFF
 
-; -----------------------------------------------------------------------------
-;	BGM songs (M5, extended in M7). Header: tempo (frames per
-;	step), length (steps), the three R#0x30+ch values
-;	(instrument << 4 | volume) for channels 0-2, then the
-;	channel data pointers. All songs are original compositions
-;	written for this game. Town: 64 steps at 7 frames/step,
-;	chords C F C G, flute melody. Field: 64 steps at 4
-;	frames/step, chords Am Am F G, trumpet melody. Cave
-;	(M7): 64 steps at 6 frames/step, A minor, violin melody.
-;	Tower (M7): 64 steps at 5 frames/step, D minor, clarinet
-;	melody.
-; -----------------------------------------------------------------------------
-song_table::
-		defw		town_header, field_header, cave_header, tower_header
-		defw		boss_header
-
-town_header::
-		defb		7, 64
-		defb		0x43, 0xE5, 0x87		; flute v3, acoustic bass v5, organ v7
-		defw		town_mel, town_bas, town_pad
-
-field_header::
-		defb		4, 64
-		defb		0x74, 0xD5, 0x87		; trumpet v4, synth bass v5, organ v7
-		defw		field_mel, field_bas, field_pad
-
-note_table::
-; OPLL note table, MIDI 36-83. Entry (defw): low byte = F-number
-; bits 0-7, high byte = ((F >> 8) & 1) | (block << 1), i.e. the
-; value ORed with the key bit (0x10) goes to R#0x20+ch.
-		defw		0x04AC, 0x04B7, 0x04C2, 0x04CD, 0x04D9, 0x04E6	; MIDI 36-41
-		defw		0x04F4, 0x0502, 0x0512, 0x0522, 0x0533, 0x0546	; MIDI 42-47
-		defw		0x06AC, 0x06B7, 0x06C2, 0x06CD, 0x06D9, 0x06E6	; MIDI 48-53
-		defw		0x06F4, 0x0702, 0x0712, 0x0722, 0x0733, 0x0746	; MIDI 54-59
-		defw		0x08AC, 0x08B7, 0x08C2, 0x08CD, 0x08D9, 0x08E6	; MIDI 60-65
-		defw		0x08F4, 0x0902, 0x0912, 0x0922, 0x0933, 0x0946	; MIDI 66-71
-		defw		0x0AAC, 0x0AB7, 0x0AC2, 0x0ACD, 0x0AD9, 0x0AE6	; MIDI 72-77
-		defw		0x0AF4, 0x0B02, 0x0B12, 0x0B22, 0x0B33, 0x0B46	; MIDI 78-83
-
-; Town theme channels (64 steps).
-town_mel::
-		defb		29, 0xFF, 0xFF, 0xFF, 32, 0xFF, 0xFF, 0xFF
-		defb		34, 0xFF, 0xFF, 0xFF, 32, 0xFF, 0xFF, 0xFF
-		defb		34, 0xFF, 0xFF, 0xFF, 37, 0xFF, 0xFF, 0xFF
-		defb		34, 0xFF, 0xFF, 0xFF, 30, 0xFF, 0xFF, 0xFF
-		defb		29, 0xFF, 0xFF, 0xFF, 32, 0xFF, 0xFF, 0xFF
-		defb		37, 0xFF, 0xFF, 0xFF, 32, 0xFF, 0xFF, 0xFF
-		defb		39, 0xFF, 0xFF, 0xFF, 36, 0xFF, 0xFF, 0xFF
-		defb		37, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-town_bas::
-		defb		13, 0xFF, 0xFF, 0xFF, 13, 0xFF, 0xFF, 0xFF
-		defb		13, 0xFF, 0xFF, 0xFF, 13, 0xFF, 0xFF, 0xFF
-		defb		18, 0xFF, 0xFF, 0xFF, 18, 0xFF, 0xFF, 0xFF
-		defb		18, 0xFF, 0xFF, 0xFF, 18, 0xFF, 0xFF, 0xFF
-		defb		13, 0xFF, 0xFF, 0xFF, 13, 0xFF, 0xFF, 0xFF
-		defb		13, 0xFF, 0xFF, 0xFF, 13, 0xFF, 0xFF, 0xFF
-		defb		8, 0xFF, 0xFF, 0xFF, 8, 0xFF, 0xFF, 0xFF
-		defb		8, 0xFF, 0xFF, 0xFF, 8, 0xFF, 0xFF, 0xFF
-town_pad::
-		defb		29, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		22, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		29, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		24, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-; Field theme channels (64 steps).
-field_mel::
-		defb		34, 0xFF, 37, 0xFF, 41, 0xFF, 37, 0xFF
-		defb		34, 0xFF, 37, 0xFF, 36, 0xFF, 32, 0xFF
-		defb		34, 0xFF, 37, 0xFF, 41, 0xFF, 46, 0xFF
-		defb		44, 0xFF, 41, 0xFF, 39, 0xFF, 36, 0xFF
-		defb		46, 0xFF, 44, 0xFF, 42, 0xFF, 46, 0xFF
-		defb		44, 0xFF, 42, 0xFF, 41, 0xFF, 39, 0xFF
-		defb		39, 0xFF, 41, 0xFF, 44, 0xFF, 41, 0xFF
-		defb		39, 0xFF, 36, 0xFF, 37, 0xFF, 34, 0xFF
-field_bas::
-		defb		10, 0xFF, 10, 0xFF, 22, 0xFF, 10, 0xFF
-		defb		10, 0xFF, 22, 0xFF, 10, 0xFF, 22, 0xFF
-		defb		10, 0xFF, 10, 0xFF, 22, 0xFF, 10, 0xFF
-		defb		10, 0xFF, 22, 0xFF, 10, 0xFF, 22, 0xFF
-		defb		6, 0xFF, 6, 0xFF, 18, 0xFF, 6, 0xFF
-		defb		6, 0xFF, 18, 0xFF, 6, 0xFF, 18, 0xFF
-		defb		8, 0xFF, 8, 0xFF, 20, 0xFF, 8, 0xFF
-		defb		8, 0xFF, 20, 0xFF, 8, 0xFF, 20, 0xFF
-field_pad::
-		defb		25, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		25, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		22, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		24, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-
-; Cave theme (M7): 64 steps at 6 frames/step, A minor.
-cave_header::
-		defb		6, 64
-		defb		0x34, 0xD5, 0x86		; violin v4, synth bass v5, organ v6
-		defw		cave_mel, cave_bas, cave_pad
-
-cave_mel::
-		defb		34, 0xFF, 0xFF, 0xFF, 37, 0xFF, 0xFF, 0xFF
-		defb		41, 0xFF, 0xFF, 0xFF, 39, 0xFF, 37, 0xFF
-		defb		36, 0xFF, 0xFF, 0xFF, 32, 0xFF, 0xFF, 0xFF
-		defb		34, 0xFF, 0xFF, 0xFF, 0, 0xFF, 0xFF, 0xFF
-		defb		34, 0xFF, 0xFF, 0xFF, 37, 0xFF, 0xFF, 0xFF
-		defb		39, 0xFF, 0xFF, 0xFF, 41, 0xFF, 0xFF, 0xFF
-		defb		42, 0xFF, 0xFF, 0xFF, 41, 0xFF, 0xFF, 0xFF
-		defb		37, 0xFF, 0xFF, 0xFF, 34, 0xFF, 0xFF, 0xFF
-cave_bas::
-		defb		10, 0xFF, 0xFF, 0xFF, 10, 0xFF, 0xFF, 0xFF
-		defb		10, 0xFF, 0xFF, 0xFF, 10, 0xFF, 0xFF, 0xFF
-		defb		6, 0xFF, 0xFF, 0xFF, 6, 0xFF, 0xFF, 0xFF
-		defb		6, 0xFF, 0xFF, 0xFF, 6, 0xFF, 0xFF, 0xFF
-		defb		10, 0xFF, 0xFF, 0xFF, 10, 0xFF, 0xFF, 0xFF
-		defb		10, 0xFF, 0xFF, 0xFF, 10, 0xFF, 0xFF, 0xFF
-		defb		5, 0xFF, 0xFF, 0xFF, 5, 0xFF, 0xFF, 0xFF
-		defb		5, 0xFF, 0xFF, 0xFF, 5, 0xFF, 0xFF, 0xFF
-cave_pad::
-		defb		22, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		18, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		22, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		17, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-
-; Tower theme (M7): 64 steps at 5 frames/step, D minor.
-tower_header::
-		defb		5, 64
-		defb		0x64, 0xD5, 0x87		; clarinet v4, synth bass v5, organ v7
-		defw		tower_mel, tower_bas, tower_pad
-
-tower_mel::
-		defb		39, 0xFF, 0xFF, 0xFF, 42, 0xFF, 0xFF, 0xFF
-		defb		46, 0xFF, 0xFF, 0xFF, 44, 0xFF, 0xFF, 0xFF
-		defb		42, 0xFF, 0xFF, 0xFF, 41, 0xFF, 0xFF, 0xFF
-		defb		38, 0xFF, 0xFF, 0xFF, 39, 0xFF, 0xFF, 0xFF
-		defb		46, 0xFF, 0xFF, 0xFF, 44, 0xFF, 0xFF, 0xFF
-		defb		42, 0xFF, 0xFF, 0xFF, 41, 0xFF, 0xFF, 0xFF
-		defb		39, 0xFF, 0xFF, 0xFF, 34, 0xFF, 0xFF, 0xFF
-		defb		38, 0xFF, 0xFF, 0xFF, 39, 0xFF, 0xFF, 0xFF
-tower_bas::
-		defb		3, 0xFF, 0xFF, 0xFF, 3, 0xFF, 0xFF, 0xFF
-		defb		3, 0xFF, 0xFF, 0xFF, 3, 0xFF, 0xFF, 0xFF
-		defb		11, 0xFF, 0xFF, 0xFF, 11, 0xFF, 0xFF, 0xFF
-		defb		11, 0xFF, 0xFF, 0xFF, 11, 0xFF, 0xFF, 0xFF
-		defb		3, 0xFF, 0xFF, 0xFF, 3, 0xFF, 0xFF, 0xFF
-		defb		3, 0xFF, 0xFF, 0xFF, 3, 0xFF, 0xFF, 0xFF
-		defb		10, 0xFF, 0xFF, 0xFF, 10, 0xFF, 0xFF, 0xFF
-		defb		10, 0xFF, 0xFF, 0xFF, 10, 0xFF, 0xFF, 0xFF
-tower_pad::
-		defb		27, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		23, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		27, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		22, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-
-; Boss theme (M8): 64 steps at 3 frames/step, D minor -- a
-; driving oboe line over Dm / Bb / C / A, written for the
-; VALG fight. Original.
-boss_header::
-		defb		3, 64
-		defb		0x64, 0xD4, 0x85		; oboe v4, synth bass v4, organ v5
-		defw		boss_mel, boss_bas, boss_pad
-
-boss_mel::
-		defb		26, 0xFF, 29, 0xFF, 33, 0xFF, 29, 0xFF
-		defb		26, 0xFF, 29, 0xFF, 38, 0xFF, 36, 0xFF
-		defb		22, 0xFF, 26, 0xFF, 29, 0xFF, 26, 0xFF
-		defb		22, 0xFF, 26, 0xFF, 34, 0xFF, 29, 0xFF
-		defb		26, 0xFF, 29, 0xFF, 33, 0xFF, 29, 0xFF
-		defb		36, 0xFF, 33, 0xFF, 29, 0xFF, 26, 0xFF
-		defb		24, 0xFF, 28, 0xFF, 31, 0xFF, 28, 0xFF
-		defb		21, 0xFF, 25, 0xFF, 28, 0xFF, 33, 0xFF
-boss_bas::
-		defb		2, 0xFF, 2, 0xFF, 9, 0xFF, 2, 0xFF
-		defb		2, 0xFF, 2, 0xFF, 9, 0xFF, 2, 0xFF
-		defb		10, 0xFF, 10, 0xFF, 17, 0xFF, 10, 0xFF
-		defb		10, 0xFF, 10, 0xFF, 17, 0xFF, 10, 0xFF
-		defb		2, 0xFF, 2, 0xFF, 9, 0xFF, 2, 0xFF
-		defb		2, 0xFF, 2, 0xFF, 9, 0xFF, 2, 0xFF
-		defb		12, 0xFF, 12, 0xFF, 19, 0xFF, 12, 0xFF
-		defb		9, 0xFF, 9, 0xFF, 16, 0xFF, 9, 0xFF
-boss_pad::
-		defb		26, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		22, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		26, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		24, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-		defb		21, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF

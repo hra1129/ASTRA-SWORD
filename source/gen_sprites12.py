@@ -90,6 +90,134 @@ def quad_bytes(rows32):
         out[name] = data
     return out
 
+def tile16(rows, cmap):
+    """16 strings of 16 chars -> 128 bytes via a char->colour map."""
+    assert len(rows) == 16, len(rows)
+    out = []
+    for r in rows:
+        assert len(r) == 16, r
+        for x in range(0, 16, 2):
+            out.append((cmap[r[x]] << 4) | cmap[r[x + 1]])
+    assert len(out) == 128
+    return out
+
+
+def remap(data, table):
+    out = []
+    for b in data:
+        out.append((table.get(b >> 4, b >> 4) << 4)
+                   | table.get(b & 15, b & 15))
+    return out
+
+
+# ----------------------------------------------------------------
+# VER 1.4 tiles: the treasure chest (closed / open), the cave
+# branch GUARDIAN (a stone golem), and the elder flappy /
+# strong dashhorn recolours. Colours: W pale wood 7, D dark
+# wood 8, E gold 14, K black 1, S stone 13, G moss 3,
+# C crystal 4, # white-hot 6.
+# ----------------------------------------------------------------
+_CM = {'.': 0, 'K': 1, 'W': 7, 'D': 8, 'E': 14,
+       'S': 13, 'G': 3, 'C': 4, '#': 6, 'F': 15}
+
+CHEST_CLOSED = [
+    "................",
+    "................",
+    "................",
+    "................",
+    "..EEEEEEEEEEEE..",
+    "..EWWWWWWWWWWE..",
+    "..EWWWWKWWWWWE..",
+    "..EEEEEEEEEEEE..",
+    "..EWWWWWWWWWWE..",
+    "..EWWDKEEKDWWE..",
+    "..EWWDKEEKDWWE..",
+    "..EWWWWWWWWWWE..",
+    "..EEEEEEEEEEEE..",
+    "................",
+    "................",
+    "................",
+]
+
+CHEST_OPEN = [
+    "..EEEEEEEEEEEE..",
+    "..EWWWWWWWWWWE..",
+    "..EWWWWWWWWWWE..",
+    "..EEEEEEEEEEEE..",
+    "...KKKKKKKKKK...",
+    "...KEKKKKKKEK...",
+    "...KKKKKKKKKK...",
+    "..EEEEEEEEEEEE..",
+    "..EWWWWWWWWWWE..",
+    "..EWWWWWWWWWWE..",
+    "..EWWWWWWWWWWE..",
+    "..EEEEEEEEEEEE..",
+    "................",
+    "................",
+    "................",
+    "................",
+]
+
+GUARD_A = [
+    "....GGGGGG......",
+    "...GSSSSSSG.....",
+    "...SSSSSSSS.....",
+    "...SSC##CSS.....",
+    "...SSSSSSSS.....",
+    "....SSSSSS......",
+    "..SSSSSSSSSS....",
+    "..SSSSSSSSSS....",
+    ".KSSSC##CSSSK...",
+    ".KSSSSSSSSSSK...",
+    ".KS.SSSSSSS.K...",
+    "...SSSSSSSS.....",
+    "...SSSSSSSS.....",
+    "...SSS..SSS.....",
+    "...SSS..SSS.....",
+    "..KKKK..KKKK....",
+]
+
+# The falling stalactite (VER 1.4, kind 6): a rock spike,
+# broad at the ceiling, tapering to the point.
+STAL = [
+    "SSSSSSSSSSSSSSSS",
+    "SFSSSSSSSSSSSSSS",
+    ".FSSSSSSSSSSSSS.",
+    ".FSSSSSSSSSSSSS.",
+    "..FSSSSSSSSSSS..",
+    "..FSSSSSSSSSSS..",
+    "...FSSSSSSSSS...",
+    "...FSSSSSSSSS...",
+    "....FSSSSSSS....",
+    "....FSSSSSSS....",
+    ".....FSSSSS.....",
+    ".....FSSSSS.....",
+    "......FSSS......",
+    "......FSSS......",
+    ".......FS.......",
+    ".......SS.......",
+]
+
+GUARD_B = [
+    "....GGGGGG......",
+    "...GSSSSSSG.....",
+    "...SSSSSSSS.....",
+    "...SSC##CSS.....",
+    "...SSSSSSSS.....",
+    "....SSSSSS......",
+    "..SSSSSSSSSS....",
+    "..SSSSSSSSSS....",
+    ".KSSSC##CSSSK...",
+    ".KSSSSSSSSSSK...",
+    "..KSSSSSSSK.....",
+    "...SSSSSSSS.....",
+    "...SSSSSSSS.....",
+    "...SSS...SSS....",
+    "..SSS.....SSS...",
+    "..KKK.....KKK...",
+]
+
+
 def main():
     player = parse_tile("player_tile")
     moco = parse_tile("enemy_tile")
@@ -154,6 +282,28 @@ def main():
              "VER 1.2: flappy frame B, wings down (pattern 254)"),
         emit("tile_bolt", bolt,
              "VER 1.2: the abyss bolt (pattern 255)"),
+        emit("chest_closed_tile", tile16(CHEST_CLOSED, _CM),
+             "VER 1.4: treasure chest, closed (pattern 16)"),
+        emit("chest_open_tile", tile16(CHEST_OPEN, _CM),
+             "VER 1.4: treasure chest, open (pattern 17)"),
+        emit("guardian_a_tile", tile16(GUARD_A, _CM),
+             "VER 1.4: the branch guardian (pattern 18)"),
+        emit("guardian_b_tile", tile16(GUARD_B, _CM),
+             "VER 1.4: the branch guardian, frame B (pattern 19)"),
+        emit("elder_flappy_tile",
+             remap(flappy, {11: 5, 10: 14, 14: 10}),
+             "VER 1.4: elder flappy (pattern 20)"),
+        emit("elder_flappy_b_tile",
+             remap(flappy_b, {11: 5, 10: 14, 14: 10}),
+             "VER 1.4: elder flappy, frame B (pattern 21)"),
+        emit("sdash_tile",
+             remap(dash, {8: 10, 9: 8}),
+             "VER 1.4: strong dashhorn (pattern 22)"),
+        emit("sdash_b_tile",
+             remap(dash_b, {8: 10, 9: 8}),
+             "VER 1.4: strong dashhorn, frame B (pattern 23)"),
+        emit("stalactite_tile", tile16(STAL, _CM),
+             "VER 1.4: falling stalactite (pattern 24)"),
     ]
     out = "\n".join(blocks) + "\n"
     (HERE / "asm_tile_block.inc").write_text(out)

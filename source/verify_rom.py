@@ -25,6 +25,7 @@ BANK2_OFF = 2 * BANK
 BANK4_OFF = 4 * BANK
 BANK6_OFF = 6 * BANK
 BANK7_OFF = 7 * BANK
+BANK8_OFF = 8 * BANK
 PAGE1 = 2 * BANK  # banks 0+1: the assembled main code area
 
 
@@ -52,6 +53,9 @@ def main():
     flat = data[BANK2_OFF + 4 + 256: BANK2_OFF + 4 + 512]
     check(attr[16] & 1 == 1, "tile 16 (grass surface) is solid")
     check(attr[17] & 1 == 1, "tile 17 (soil fill) is solid")
+    check(attr[21] & 1 == 1, "tile 21 (path surface, VER 1.4) is solid")
+    check(attr[67] & 1 == 0, "tile 67 (cave door, VER 1.4) is non-solid")
+    check(attr[27] & 1 == 0, "tile 27 (water surface, VER 1.4) is non-solid")
     check(attr[72] & 1 == 0, "tile 72 (cream wall) is non-solid background")
     check(attr[0] & 1 == 0, "tile 0 (sky) is non-solid")
     check(flat[0] == 17 and flat[1] == 19, "sky tiles are flat palette 17 / 19")
@@ -69,6 +73,8 @@ def main():
     check(palent(17) == (4, 13, 27), "palette 17 = background sky high")
     check(palent(100) == (0, 0, 0), "palette 100 = the black door")
     check(palent(114) == (31, 31, 31), "palette 114 = message text")
+    check(palent(72) == (10, 20, 28), "palette 72 = water mid (VER 1.4)")
+    check(palent(73) == (18, 29, 31), "palette 73 = water light (VER 1.4)")
 
     # --- VER 1.2 (G7): tile sheet graphics in banks 4/5 ---
     check(data[BANK4_OFF:BANK4_OFF + 32] == bytes(
@@ -109,6 +115,26 @@ def main():
     check(data[title_off + 5 * 27 + 17] in (79, 80),
           "title map holds the house A door at column 5")
 
+    # --- VER 1.4: branch / side maps in bank 8 ---
+    cavea0 = data[BANK8_OFF:BANK8_OFF + 27]
+    check(list(cavea0[:21]) == [49, 49] + [48] * 19 and cavea0[21] == 24
+          and all(t in (25, 205, 206) for t in cavea0[22:]),
+          f"cavea column 0 decodes as ceiling / dark / rock family (got {list(cavea0)})")
+    caveb_off = BANK8_OFF + 1728
+    check(data[caveb_off + 40 * 27 + 10] == 28,
+          "caveb column 40 holds the waterfall (tile 28)")
+    check(data[caveb_off + 40 * 27 + 21] == 27,
+          "caveb column 40 row 21 holds the lake surface (tile 27)")
+    hill0 = data[BANK8_OFF + 5616:BANK8_OFF + 5616 + 27]
+    check(hill0[20] == 248 and hill0[21] in (16, 211, 212),
+          f"hill column 0 holds the return sign + grass (got {list(hill0)})")
+    cave_door = data[BANK7_OFF + 55 * 27 + 19]
+    check(cave_door == 67,
+          f"cave column 55 row 19 holds door B's darkness (tile 67, got {cave_door})")
+    field_path = data[BANK6_OFF + 864 + 62 * 27 + 20]
+    check(field_path == 21,
+          f"field column 62 row 20 holds the path surface (tile 21, got {field_path})")
+
     # --- sprite mode 3 setup ---
     code = data[:PAGE1]
     check(b"\xD3\x9C" in code, "code writes Port#4 (OUT (0x9C),A: LockExtReg unlock)")
@@ -134,9 +160,9 @@ def main():
     check(flappy_row in code, "flappy tile beak row bytes are present")
     dash_row = bytes([0x00, 0x00, 0x88, 0x88, 0x88, 0x81, 0x88, 0x80])
     check(dash_row in code, "dashhorn tile eye row bytes are present")
-    check(bytes([0x06, 0x40, 0x34, 0xD5, 0x86]) in code,
+    check(bytes([0x06, 0x40, 0x34, 0xD5, 0x86]) in data,
           "cave song header (tempo 6, 64 steps, instruments) is present")
-    check(bytes([0x05, 0x40, 0x64, 0xD5, 0x87]) in code,
+    check(bytes([0x05, 0x40, 0x64, 0xD5, 0x87]) in data,
           "tower song header (tempo 5, 64 steps, instruments) is present")
     sword_row = bytes([0x88, 0x88, 0xEE, 0xDD, 0xDD, 0xDD, 0xDD, 0xDD])
     check(sword_row in code, "sword tile blade row bytes are present")
@@ -152,13 +178,13 @@ def main():
     check(b"ASTRA INN: 10G FOR FULL HP!" in code,
           "inn message text (fixed one line) is present")
     font_a = bytes([0x3C, 0x42, 0x42, 0x7E, 0x42, 0x42, 0x42, 0x00])
-    check(font_a in code, "message font glyph 'A' rows are present")
+    check(font_a in data, "message font glyph 'A' rows are present (bank 2 since VER 1.4)")
     check(b"\xD3\xA0" in code, "code writes the PSG address port (OUT (0xA0),A)")
     check(b"\xD3\xA1" in code, "code writes the PSG data port (OUT (0xA1),A)")
     check(b"\xD3\x7C" in code, "code writes the OPLL address port (OUT (0x7C),A)")
     check(b"\xD3\x7D" in code, "code writes the OPLL data port (OUT (0x7D),A)")
     note36 = bytes([0xAC, 0x04, 0xB7, 0x04])   # note table MIDI 36/37 (LE defw)
-    check(note36 in code, "OPLL note table first entries (MIDI 36-37) are present")
+    check(note36 in data, "OPLL note table first entries (MIDI 36-37) are present")
 
     # --- title screen, SRAM save ---
     magic_seq = bytes([0x36, 0x41, 0x23, 0x36, 0x53, 0x23,
@@ -174,15 +200,20 @@ def main():
           "game-over line is present")
     check(b"\x3E\x40" in code, "SRAM window select (LD A,0x40) is present")
     check(b"\xCD\xD5\x00" in code, "code calls GTSTCK (0x00D5) for the title joystick")
-    check(b"VER 1.3.1" in code, "title version string is VER 1.3.1")
+    check(b"VER 1.4" in code, "title version string is VER 1.4")
+    check(bytes([5, 0, 216, 1, 168, 0, 100, 0, 6, 1, 88, 2, 168, 1, 0, 0]) in code,
+          "chest table entries #0/#1 are adjacent (8-byte stride, VER 1.4 diag7)")
+    check(b"YOU GOT " in code, "chest gold line head is present (VER 1.4)")
+    check(b"LIFE HERB! MAX HP +4!" in code, "chest herb line is present (VER 1.4)")
     check(b"\x3E\x03\x06\x05" in code, "code loads R#5 value 3 (SAT register base 0x30180, VER 1.2.1+)")
 
     # --- bosses (M8 + VER 1.2 generalisation) ---
-    check(bytes([2, 240, 241, 10, 15, 20, 1, 2, 3, 5]) in code,
-          "enemy tile table (2, 240, 241), gold table and sword damage table are present")
+    check(bytes([2, 240, 241, 18, 20, 22, 24, 10, 15, 20, 150, 40, 60, 0,
+                 1, 2, 3, 5]) in code,
+          "enemy tile table (VER 1.4: 7 kinds), gold table and sword damage table are present")
     boss_tl_row0 = bytes([0x00, 0x00, 0x00, 0x00, 0x00, 0x0E, 0x00, 0x0E])
     check(boss_tl_row0 in code, "boss tile TL row 0 bytes (crown spikes) are present")
-    check(bytes([0x03, 0x40, 0x64, 0xD4, 0x85]) in code,
+    check(bytes([0x03, 0x40, 0x64, 0xD4, 0x85]) in data,
           "boss song header (tempo 3, 64 steps, instruments) is present")
     check(b"VALG: THE ORB IS MINE NOW!" in code,
           "boss door speech line is present")
@@ -205,8 +236,8 @@ def main():
           "ending line 1 names the abyss king's fall")
 
     # --- weapon shop, enemy HP system, balance ---
-    check(bytes([1, 2, 3, 5, 2, 2, 4]) in code,
-          "sword damage table (1,2,3,5) + enemy HP table (2,2,4) are present")
+    check(bytes([1, 2, 3, 5, 2, 2, 4, 12, 5, 8, 1]) in code,
+          "sword damage table (1,2,3,5) + enemy HP table (VER 1.4: 7 kinds) are present")
     check(bytes([100, 0, 44, 1, 32, 3]) in code,
           "sword price table (100, 300, 800 as LE words) is present")
     check(bytes([13, 15, 6, 14]) in code,

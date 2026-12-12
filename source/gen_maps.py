@@ -44,6 +44,12 @@ LEAVES_A, LEAVES_B, TRUNK, TRUNK_B = 88, 89, 90, 91
 ROCK_FIELD = 92
 DARK_WALL, BFRAME_T, BLACKDOOR = 96, 97, 98
 DARK_PIL, EMBER = 99, 100
+# VER 1.4 tiles (see gen_tiles.py / SPEC2 section 13)
+PATH_S = 21
+WATER_S, WATER_F = 27, 28
+DOOR_D, DOOR_T = 67, 68
+PATH_W19, PATH_F18, PATH_W18, PATH_F17 = 242, 243, 244, 245
+SIGN19, SIGN18, SIGN20 = 246, 247, 248
 
 # VER 1.3 tiles (see gen_tiles.py)
 def GRAD(r):
@@ -158,7 +164,7 @@ def house(a, c0, c1, r0, r1, bricks):
                 t = fills[(c * 7 + r * 13) % 3]
             a.set(c, r, t)
 
-SOLID = {16, 17, 18, 19, 20, 24, 25, 26, 32, 33, 40, 41,
+SOLID = {16, 17, 18, 19, 20, 21, 24, 25, 26, 32, 33, 40, 41,
          203, 204, 205, 206, 207, 208, 209, 210, 211, 212}
 
 # legacy VER 1.1 terrain profiles: (start_x, top) segments
@@ -171,13 +177,25 @@ LEGACY = {
               (896, 168), (1088, 160), (1136, 152), (1184, 144),
               (1232, 152), (1280, 160), (1328, 168), (1408, 160),
               (1456, 152), (1488, 160), (1512, 168)],
-    "cave":  [(0, 168), (160, 160), (224, 152), (288, 144),
-              (352, 152), (416, 160), (480, 168), (608, 152),
-              (672, 136), (736, 152), (800, 160), (864, 168)],
+    # VER 1.4: the cave main hall is redesigned around three
+    # door landings (x 360-519 and 712-871 flat at 168, the
+    # x 232-295 rock shelf at 152); see SPEC2 section 13.
+    "cave":  [(0, 168), (168, 160), (232, 152), (296, 160),
+              (360, 168), (520, 160), (584, 152), (648, 160),
+              (712, 168), (872, 160), (936, 152), (1000, 168)],
     "tower": [(0, 168), (256, 160), (320, 152), (384, 144),
               (448, 152), (512, 160), (576, 168)],
     "final": [(0, 168)],
     "title": [(0, 168)],
+    # VER 1.4 branch / side areas
+    "cavea": [(0, 168), (128, 160), (192, 152), (256, 160),
+              (320, 168), (416, 160), (472, 168)],
+    "caveb": [(0, 168), (256, 176), (448, 176), (512, 168)],
+    "cavec": [(0, 168)],
+    "hill":  [(0, 168), (64, 160), (128, 152), (176, 144),
+              (264, 152), (312, 160), (344, 168)],
+    "valley": [(0, 152), (64, 160), (128, 168), (256, 160),
+               (312, 152)],
 }
 
 
@@ -349,7 +367,34 @@ def build_field():
     vary(a, SOIL_DEEP, DEEP_VARS)
     vary(a, GRASS, GRASS_VARS)
     sky_gradient(a)
+    # VER 1.4: two side paths (SPEC2 section 13.2). A dirt
+    # surface, two perspective steps climbing away, and a
+    # signpost. Path 1 (cols 61-63, ground row 20) leads UP
+    # to the hilltop; path 2 (cols 142-144, ground row 19)
+    # leads DOWN to the valley. Painted last so the steps
+    # cut through the distant-hill silhouette behind path 2.
+    for c in (61, 62, 63):
+        a.set(c, a.surf_row(c), PATH_S)
+    a.set(62, 19, PATH_W19)
+    a.set(62, 18, PATH_F18)
+    a.set(60, 19, SIGN19)
+    for c in (142, 143, 144):
+        a.set(c, a.surf_row(c), PATH_S)
+    a.set(143, 18, PATH_W18)
+    a.set(143, 17, PATH_F17)
+    a.set(145, 18, SIGN18)
     return a
+
+
+def cave_door(a, c):
+    """VER 1.4: a two-wide cave door standing on the local
+    ground at columns c..c+1: a rock lintel three rows above
+    the surface, darkness below it."""
+    sr = a.surf_row(c)
+    for dc in (0, 1):
+        a.set(c + dc, sr - 3, DOOR_T)
+        a.set(c + dc, sr - 2, DOOR_D)
+        a.set(c + dc, sr - 1, DOOR_D)
 
 
 # ----------------------------------------------------------------
@@ -360,23 +405,183 @@ def build_cave():
     for c in range(128):
         a.set(c, 0, CEIL_ROCK)
         a.set(c, 1, CEIL_ROCK)
-    # stalactites (legacy x / length, snapped)
-    for x, ln in ((60, 22), (210, 16), (350, 28), (520, 18),
-                  (700, 24), (880, 15), (960, 20)):
+    # stalactites (x / length, snapped)
+    for x, ln in ((60, 22), (210, 16), (420, 28), (620, 18),
+                  (700, 24), (900, 15), (980, 20)):
         c = x // 8
         rows = max(1, ln // 8)
         for i in range(rows):
             a.set(c, 2 + i, STALAC_A if i < rows - 1 else STALAC_B)
     # stalagmites and crystals stand on the surface
-    for x in (120, 520, 700, 940):
+    for x in (120, 560, 700, 940):
         c = x // 8
         sr = a.surf_row(c)
         a.set(c, sr - 1, STALAG)
-    for x, t in ((300, CRYSTAL_A), (640, CRYSTAL_A),
-                 (760, CRYSTAL_B)):
+    for x, t in ((160, CRYSTAL_B), (640, CRYSTAL_A),
+                 (880, CRYSTAL_B)):
         c = x // 8
         a.set(c, a.surf_row(c) - 1, t)
+    # VER 1.4: the three branch doors (SPEC2 section 13.2),
+    # each with its own surroundings so the player can tell
+    # them apart: A on the rock shelf under a stalactite
+    # cluster, B beside a crystal pair, C between two
+    # stalagmites.
+    cave_door(a, 32)          # door A (x 256, shelf top 152)
+    for c in (30, 31, 34, 35):
+        a.set(c, 2, STALAC_A)
+        a.set(c, 3, STALAC_B)
+    cave_door(a, 55)          # door B (x 440, flat top 168)
+    a.set(59, a.surf_row(59) - 1, CRYSTAL_A)
+    a.set(60, a.surf_row(60) - 1, CRYSTAL_B)
+    cave_door(a, 99)          # door C (x 792, flat top 168)
+    a.set(96, a.surf_row(96) - 1, STALAG)
+    a.set(103, a.surf_row(103) - 1, STALAG)
     vary(a, ROCK_F, ROCK_VARS)
+    return a
+
+
+# ----------------------------------------------------------------
+# VER 1.4 branch A (64 columns): the crystal grotto. A return
+# door at the west end, a crystal cluster mid-way, the chest
+# flat at the east end.
+# ----------------------------------------------------------------
+def build_cavea():
+    a = Area("cavea", 64, CAVE_DARK, ROCK_T, ROCK_F, ROCK_DEEP)
+    for c in range(64):
+        a.set(c, 0, CEIL_ROCK)
+        a.set(c, 1, CEIL_ROCK)
+    for x, ln in ((100, 18), (300, 24), (430, 16)):
+        c = x // 8
+        rows = max(1, ln // 8)
+        for i in range(rows):
+            a.set(c, 2 + i, STALAC_A if i < rows - 1 else STALAC_B)
+    cave_door(a, 1)           # return door (west end)
+    # the landmark: a three-crystal cluster on the mid flat
+    for c, t in ((30, CRYSTAL_A), (31, CRYSTAL_B),
+                 (32, CRYSTAL_A)):
+        a.set(c, a.surf_row(c) - 1, t)
+    a.set(8, a.surf_row(8) - 1, CRYSTAL_B)
+    a.set(50, a.surf_row(50) - 1, STALAG)
+    vary(a, ROCK_F, ROCK_VARS)
+    return a
+
+
+# ----------------------------------------------------------------
+# VER 1.4 branch B (80 columns): the underground lake. The
+# floor dips one tile between x 256 and x 447; a waterfall
+# pours into it at column 40 and the dip cells carry a water
+# surface at row 21 (the player wades through at floor 176).
+# ----------------------------------------------------------------
+def build_caveb():
+    a = Area("caveb", 80, CAVE_DARK, ROCK_T, ROCK_F, ROCK_DEEP)
+    for c in range(80):
+        a.set(c, 0, CEIL_ROCK)
+        a.set(c, 1, CEIL_ROCK)
+    for x, ln in ((120, 20), (560, 18)):
+        c = x // 8
+        rows = max(1, ln // 8)
+        for i in range(rows):
+            a.set(c, 2 + i, STALAC_A if i < rows - 1 else STALAC_B)
+    cave_door(a, 1)           # return door (west end)
+    for c in range(32, 56):   # the lake surface over the dip
+        a.set(c, 21, WATER_S)
+    for r in range(2, 21):    # the waterfall, ceiling to lake
+        a.set(40, r, WATER_F)
+    a.set(70, a.surf_row(70) - 1, CRYSTAL_A)
+    a.set(20, a.surf_row(20) - 1, STALAG)
+    vary(a, ROCK_F, ROCK_VARS)
+    return a
+
+
+# ----------------------------------------------------------------
+# VER 1.4 branch C (64 columns): the hall of fallen pillars.
+# Broken tower-stone stubs of different heights (an older
+# structure's remains), one column toppled on the floor, the
+# guardian's flat arena, and the best chest at the east end.
+# ----------------------------------------------------------------
+def build_cavec():
+    a = Area("cavec", 64, CAVE_DARK, ROCK_T, ROCK_F, ROCK_DEEP)
+    for c in range(64):
+        a.set(c, 0, CEIL_ROCK)
+        a.set(c, 1, CEIL_ROCK)
+    cave_door(a, 1)           # return door (west end)
+
+    def stub(c, h):
+        sr = a.surf_row(c)
+        a.set(c, sr - h, PILC_L)
+        a.set(c + 1, sr - h, PILC_R)
+        for r in range(sr - h + 1, sr):
+            a.set(c, r, PIL_L)
+            a.set(c + 1, r, PIL_R)
+    stub(10, 3)
+    stub(18, 1)
+    stub(26, 4)
+    stub(34, 2)
+    stub(44, 3)
+    for c in (48, 49, 50):    # a toppled column on the floor
+        a.set(c, a.surf_row(c) - 1, BEAM)
+    vary(a, ROCK_F, ROCK_VARS)
+    return a
+
+
+# ----------------------------------------------------------------
+# VER 1.4 field side path: the hilltop (44 columns). A path
+# at the west end (the way back down), a tree on the summit
+# plateau, the chest at the summit.
+# ----------------------------------------------------------------
+def build_hill():
+    a = Area("hill", 44, SKY_LO, GRASS, SOIL, SOIL_DEEP)
+    for c in range(44):
+        for r in range(0, 12):
+            a.set(c, r, SKY_HI)
+    a.set(30, 3, CLOUD_B_ID[3])
+    a.set(31, 3, CLOUD_B_ID[3])
+    for cc in range(29, 33):
+        a.set(cc, 4, CLOUD_A_ID[4])
+    # the summit tree (same construction as the field trees)
+    c = 24
+    sr = a.surf_row(c + 1)
+    tb = TREE_BASE[sr]
+    for dc in (-1, 0, 1):
+        a.set(c + dc, sr - 4, tb)
+        a.set(c + dc, sr - 3, tb + 1)
+    a.set(c, sr - 2, tb + 2)
+    a.set(c, sr - 1, tb + 3)
+    vary(a, SOIL, SOIL_VARS)
+    vary(a, SOIL_DEEP, DEEP_VARS)
+    vary(a, GRASS, GRASS_VARS)
+    sky_gradient(a)
+    # the way back down: path surface + signpost at the entry
+    for c in (1, 2, 3):
+        a.set(c, a.surf_row(c), PATH_S)
+    a.set(0, 20, SIGN20)
+    return a
+
+
+# ----------------------------------------------------------------
+# VER 1.4 field side path: the valley shore (44 columns).
+# The entry path at the west end (top 152), a pond at the
+# valley bottom, the chest on the east rise.
+# ----------------------------------------------------------------
+def build_valley():
+    a = Area("valley", 44, SKY_LO, GRASS, SOIL, SOIL_DEEP)
+    for c in range(44):
+        for r in range(0, 12):
+            a.set(c, r, SKY_HI)
+    a.set(8, 3, CLOUD_B_ID[3])
+    a.set(9, 3, CLOUD_B_ID[3])
+    for cc in range(7, 11):
+        a.set(cc, 4, CLOUD_A_ID[4])
+    # the pond: water surface cells at the valley bottom
+    for c in range(20, 24):
+        a.set(c, 20, WATER_S)
+    vary(a, SOIL, SOIL_VARS)
+    vary(a, SOIL_DEEP, DEEP_VARS)
+    vary(a, GRASS, GRASS_VARS)
+    sky_gradient(a)
+    for c in (1, 2, 3):
+        a.set(c, a.surf_row(c), PATH_S)
+    a.set(0, 18, SIGN18)
     return a
 
 
@@ -444,9 +649,11 @@ def build_final():
 
 
 AREAS = [build_town(), build_field(), build_cave(), build_tower(),
-         build_final()]
+         build_final(), build_cavea(), build_caveb(), build_cavec(),
+         build_hill(), build_valley()]
 BANK_A = ["town", "field"]
 BANK_B = ["cave", "tower", "final"]
+BANK_C = ["cavea", "caveb", "cavec", "hill", "valley"]
 
 
 # ----------------------------------------------------------------
@@ -513,7 +720,8 @@ def main():
     print("column tops: all areas match the VER 1.1 terrain")
 
     by_name = {a.name: a for a in AREAS}
-    for label, names in (("maps_a", BANK_A), ("maps_b", BANK_B)):
+    for label, names in (("maps_a", BANK_A), ("maps_b", BANK_B),
+                         ("maps_c", BANK_C)):
         blob = bytearray()
         for n in names:
             blob += by_name[n].bytes()
@@ -527,10 +735,15 @@ def main():
     print(f"maps_a.bin += title map ({len(title.bytes())} bytes)")
     with open("map_layout.inc", "w") as f:
         f.write("; generated by gen_maps.py -- do not edit\n")
-        off = {"maps_a": 0, "maps_b": 0}
-        bank = {"maps_a": 6, "maps_b": 7}
+        off = {"maps_a": 0, "maps_b": 0, "maps_c": 0}
+        bank = {"maps_a": 6, "maps_b": 7, "maps_c": 8}
         for a in AREAS:
-            label = "maps_a" if a.name in BANK_A else "maps_b"
+            if a.name in BANK_A:
+                label = "maps_a"
+            elif a.name in BANK_B:
+                label = "maps_b"
+            else:
+                label = "maps_c"
             f.write(f"MAP_{a.name.upper()}_BANK\tequ\t\t{bank[label]}\n")
             f.write(f"MAP_{a.name.upper()}_OFFS\tequ\t\t{off[label]}\n")
             f.write(f"MAP_{a.name.upper()}_COLS\tequ\t\t{a.cols}\n")

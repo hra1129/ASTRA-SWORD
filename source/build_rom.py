@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assemble the 512 KiB ASCII8 MegaROM image (VER 1.3.1).
+"""Assemble the 512 KiB ASCII8 MegaROM image (VER 1.4).
 
 Layout (8 KiB banks x 64):
   main.bin is assembled for 0x4000-0x7FFF and split into
@@ -8,7 +8,9 @@ Layout (8 KiB banks x 64):
   bank 3 = sprdata.bin (VER 1.2 sprite tiles);
   banks 4/5 = tilegfx.bin (the 16 KiB G7 tile sheet),
   bank 6 = maps_a.bin (town + field), bank 7 = maps_b.bin
-  (cave + tower + final). Banks 8-63 are zero filled.
+  (cave + tower + final), bank 8 = maps_c.bin (VER 1.4:
+  the cave branches and field side paths).
+  Banks 9-63 are zero filled.
 """
 import pathlib
 import sys
@@ -40,8 +42,10 @@ def main():
     bank5 = tilegfx[BANK:]
     bank6 = pad((HERE / "maps_a.bin").read_bytes(), BANK, "maps_a.bin")
     bank7 = pad((HERE / "maps_b.bin").read_bytes(), BANK, "maps_b.bin")
+    bank8 = pad((HERE / "maps_c.bin").read_bytes(), BANK, "maps_c.bin")
     image = (bank0 + bank1 + bank2 + bank3 + bank4 + bank5
-             + bank6 + bank7 + bytes(BANK * (TOTAL_BANKS - 8)))
+             + bank6 + bank7 + bank8
+             + bytes(BANK * (TOTAL_BANKS - 9)))
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_bytes(image)
     print(f"wrote {OUT} ({len(image)} bytes)")
