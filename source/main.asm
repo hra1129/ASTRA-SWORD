@@ -60,6 +60,7 @@
 		include		"msx.asm"
 		include		"map_layout.inc"	; VER 1.2: tile map layout (gen_maps.py)
 		include		"data_tables.inc"	; VER 1.4: bank-2 data addresses (from data.sym)
+		include		"pic_tables.inc"	; VER 1.6: picture banks / title palette indices (gen_pictures.py)
 
 ; -----------------------------------------------------------------------------
 ;	Work area (page 3 RAM). zma's SPACE emits bytes into the file,
@@ -137,6 +138,9 @@ WK_INHIBIT		:= 0xC011		; 1 = title/respawn confirm press not yet released
 WK_MSG_TEXT		:= 0xC208		; current message window text pointer (u16)
 WK_SAVE_CLEAR	:= 0xC20A		; clear flag of the save found at the title
 WK_TXT_BG		:= 0xC20B		; title text row background byte
+WK_STORY		:= 0xC20C		; VER 1.6: story flags (bit0 = challenger heard, bit1 = Bane Orb held); saved at +13
+WK_MSG_CHAIN	:= 0xC20D		; VER 1.6: message chain pointer (u16, 0 = none)
+WK_TXT_TRANS	:= 0xC20F		; VER 1.6: tt_text transparent mode (1 = keep the picture under the glyphs)
 WK_TXT_COL		:= 0xC096		; title text color nibble
 WK_TXT_SCALE	:= 0xC013		; title text scale (1 or 2)
 WK_STICK_PREV	:= 0xC097		; previous GTSTCK value (bit7 = trigger A was down)
@@ -272,7 +276,9 @@ WK_BGM_DESIRED	:= 0xC06F		; song the current area wants (bgm_update)
 WK_EN_STATE		:= 0xC210
 WK_EN_I			:= 0xC098		; enemy loop index / init scratch
 
-WK_SATBUF		:= 0xC290		; mode 3 attribute build buffer (27 planes x 8, M8)
+WK_SATBUF		:= 0xCB00		; mode 3 attribute build buffer (29 planes x 8;
+								; VER 1.6: moved from 0xC290 -- 27 planes ended at
+								; 0xC368 = WK_BOSS_ACT, so planes 27/28 had no room)
 
 ; M8: boss fight state, right after the SAT build buffer.
 WK_BOSS_ACT		:= 0xC368		; 0 dormant, 1 fighting, 2 dying
@@ -398,6 +404,7 @@ SE_DENIED		:= 6
 SE_TALK			:= 7
 SE_ROAR			:= 8			; M8: the boss's roar (door speech / death)
 SE_BHIT			:= 9			; M8: a sword hit landing on the boss
+SE_CLANG		:= 10			; VER 1.6: the Bane gate clang (no orb)
 
 ; M8 constants: the boss fight (SPEC2 section 3)
 WALK_TILE_A		:= 250			; VER 1.2: player walk frames A / B
@@ -417,6 +424,17 @@ ELDER_TILE_B	:= 21
 SDASH_TILE		:= 22			; strong dashhorn (kind 5)
 SDASH_TILE_B	:= 23
 STAL_TILE		:= 24			; falling stalactite (kind 6)
+; VER 1.6 sprite patterns (staged from bank 3, offsets
+; 2432-3072; see init_sprites) and the story event spots
+CHAL_TILE		:= 25			; the dying challenger
+CHAL_DOWN_TILE	:= 26			; the challenger, fallen
+GLOW_TILE		:= 27			; the Bane Orb light, frame A
+GLOW_TILE_B		:= 28			; the Bane Orb light, frame B
+BANE_TILE		:= 29			; the Bane Orb (HUD icon)
+CHAL_X			:= 344			; challenger world X (area 5, crystal cave)
+CHAL_TOP		:= 168			; challenger ground top (area 5)
+GLOW_X			:= 464			; orb light world X (area 6, underground lake)
+GLOW_TOP		:= 176			; orb light ground top (area 6)
 STAL_WOBBLE_T	:= 40			; stalactite telegraph frames
 STAL_TRIGGER	:= 24			; stalactite trigger distance (dots)
 GUARD_TRIGGER	:= 128			; guardian dash trigger distance
@@ -866,21 +884,96 @@ init_screen::
 		ld			b, 7
 		call		vdp_wreg
 
-		; Palette: point R#16 at entry 0, then stream the full
-		; 256-entry EPAL palette (R, G, B triples from bank 2;
-		; the pointer auto-increments per entry). Entries
-		; 16-255 are undefined at reset, so all are written.
+		; Palette: the full 256-entry EPAL palette (pal_data,
+		; bank 2). Entries 16-255 are undefined at reset, so
+		; all are written.
+		ld			hl, pal_data
+		call		upload_palette
+		ret
+		endscope
+
+; -----------------------------------------------------------------------------
+;	Upload a 256-entry EPAL palette. In) HL = the palette
+;	(768 bytes of R, G, B triples, 5 bits per component).
+;	R#16 is pointed at entry 0; the pointer auto-increments
+;	per entry. Shared by init_screen (the game palette),
+;	load_picture (each picture's own palette) and start_game
+;	(restoring the game palette after a picture screen).
+; -----------------------------------------------------------------------------
+		scope		sc_upload_palette
+upload_palette::
 		xor			a, a
 		ld			b, 16
 		call		vdp_wreg
-		ld			hl, pal_data
 		ld			b, 3			; 3 chunks of 256 bytes
-	is_pal:
+	up_pal:
 		push		bc
 		ld			bc, (0 << 8) | IO_VDP_PORT2	; B = 0 -> 256 bytes
 		otir
 		pop			bc
-		djnz		is_pal
+		djnz		up_pal
+		ret
+		endscope
+
+; -----------------------------------------------------------------------------
+;	VER 1.6: load a full-screen picture (the title / ending
+;	bitmaps built by gen_pictures.py) into VRAM page 0 and
+;	switch to its palette. In) A = the first ASCII8 bank of
+;	the picture data (55,040 bytes = 6 full banks + 6,784
+;	bytes of a seventh): +0 the 768-byte palette, +768 the
+;	54,272 bitmap bytes (256 x 212, one index per dot).
+;	The banks are paged through the 0x8000 window in turn;
+;	bank 2 (BGM / SE / texts) is restored at the end. The
+;	caller blanks the display first (blank_display).
+; -----------------------------------------------------------------------------
+		scope		sc_load_picture
+load_picture::
+		ld			[WK_T1], a		; current picture bank
+		ld			[0x7000], a
+		ld			hl, 0x8000
+		call		upload_palette	; HL -> 0x8300 afterwards
+		ld			hl, 0x8300		; the bitmap follows the palette
+		ld			[WK_T2], hl		; source pointer
+		xor			a, a
+		ld			[WK_T1 + 1], a	; VRAM chunk index (0..211)
+	lp_chunk:
+		ld			a, [WK_T1 + 1]
+		ld			l, a
+		ld			h, 0
+		add			hl, hl
+		add			hl, hl
+		add			hl, hl
+		add			hl, hl
+		add			hl, hl
+		add			hl, hl
+		add			hl, hl
+		add			hl, hl			; HL = chunk * 256
+		xor			a, a			; page 0 (bits 17-16 = 0)
+		call		vram_write_addr
+		ld			hl, [WK_T2]
+		ld			bc, (0 << 8) | IO_VDP_PORT0	; B = 0 -> 256 bytes
+		otir
+		ld			hl, [WK_T2]
+		ld			de, 256
+		add			hl, de
+		ld			[WK_T2], hl
+		ld			a, h
+		cp			a, 0xA0			; the window's end reached?
+		jr			nz, lp_next
+		ld			a, [WK_T1]		; next picture bank
+		inc			a
+		ld			[WK_T1], a
+		ld			[0x7000], a
+		ld			hl, 0x8000
+		ld			[WK_T2], hl
+	lp_next:
+		ld			a, [WK_T1 + 1]
+		inc			a
+		ld			[WK_T1 + 1], a
+		cp			a, 212
+		jr			nz, lp_chunk
+		ld			a, 2
+		ld			[0x7000], a		; restore the data bank
 		ret
 		endscope
 
@@ -2100,20 +2193,36 @@ init_sprites::
 		ld			hl, 2304
 		ld			a, STAL_TILE
 		call		stage_tile
+		; VER 1.6 tiles (bank 3 offsets 2432-3072)
+		ld			hl, 2432
+		ld			a, CHAL_TILE
+		call		stage_tile
+		ld			hl, 2560
+		ld			a, CHAL_DOWN_TILE
+		call		stage_tile
+		ld			hl, 2688
+		ld			a, GLOW_TILE
+		call		stage_tile
+		ld			hl, 2816
+		ld			a, GLOW_TILE_B
+		call		stage_tile
+		ld			hl, 2944
+		ld			a, BANE_TILE
+		call		stage_tile
 		call		write_digit_tiles
 
-		; All 27 planes start as terminators (Y = 216);
+		; All 29 planes start as terminators (Y = 216);
 		; update_sprite rewrites every plane on the first frame.
 		; (VER 1.2.1: both SAT copies, 0x30000 and 0x30180.)
 		ld			hl, VRAM_SAT3
 		ld			a, SAT3_HI
 		call		vram_write_addr
-		ld			b, 27
+		ld			b, 29
 		call		ai_fill
 		ld			hl, VRAM_SAT3B
 		ld			a, SAT3_HI
 		call		vram_write_addr
-		ld			b, 27
+		ld			b, 29
 		call		ai_fill
 		ret
 	ai_fill:
@@ -4706,6 +4815,23 @@ update_boss::
 		add			a, 4			; sword top
 		cp			a, b
 		ret			nc				; sword top >= boss bottom: miss
+		; VER 1.6: the Bane gate. NULGARDE's shell turns any
+		; blade while the player lacks the Bane Orb: the hit
+		; lands with a high metallic clang, a brief flash of
+		; invincibility frames (the boss flickers, as on a
+		; real hit) and NO damage. VALG (kind 0) is not gated.
+		ld			a, [WK_BOSS_KIND]
+		or			a, a
+		jr			z, ub_hit_ok
+		ld			a, [WK_STORY]
+		and			a, 0x02			; bit1: the Bane Orb is held
+		jr			nz, ub_hit_ok
+		ld			a, BOSS_HIT_INV
+		ld			[WK_BOSS_INV], a
+		ld			a, SE_CLANG
+		call		se_start
+		ret
+	ub_hit_ok:
 		; the hit lands: HP -= the sword-level damage
 		ld			a, [WK_SWORD_LV]
 		ld			e, a
@@ -5464,6 +5590,53 @@ update_player::
 		ld			[WK_INV_T], a
 	inv_done:
 
+		; --- VER 1.6: the Bane Orb light (area 6, the
+		; underground lake's east shore). Touching the light
+		; with the challenger's words heard (story bit0 set)
+		; and the orb not yet held (bit1 clear) grants the
+		; orb: no key press, just standing in the light on
+		; its own ground. Before the words, nothing happens. ---
+		ld			a, [WK_AREA]
+		cp			a, 6
+		jr			nz, glow_done
+		ld			a, [WK_STORY]
+		and			a, 0x03
+		cp			a, 0x01			; heard, not yet held
+		jr			nz, glow_done
+		ld			a, [WK_ON_GROUND]
+		or			a, a
+		jr			z, glow_done
+		ld			a, [WK_PLAYER_Y]
+		add			a, 16			; feet line
+		cp			a, GLOW_TOP
+		jr			nz, glow_done
+		ld			hl, [WK_PLAYER_X]
+		ld			de, GLOW_X - 12
+		or			a, a
+		sbc			hl, de
+		jr			c, glow_done
+		ld			hl, [WK_PLAYER_X]
+		ld			de, GLOW_X + 13
+		or			a, a
+		sbc			hl, de
+		jr			nc, glow_done
+		; --- the orb is taken: the light goes out, the
+		; HUD icon appears (update_sprite, story bit1) ---
+		ld			a, [WK_STORY]
+		or			a, 0x02
+		ld			[WK_STORY], a
+		ld			a, SE_HEAL		; the acquisition jingle
+		call		se_start
+		ld			hl, msg_orb_got
+		ld			[WK_MSG_TEXT], hl
+		xor			a, a
+		ld			[WK_MSG_MODE], a
+		call		msg_draw
+		ld			a, 1
+		ld			[WK_MSG], a
+		ret						; the window opened: freeze this frame
+	glow_done:
+
 		; --- input inhibit (M6): the key that confirmed the
 		; title menu (or the game-over window) is level-tested
 		; by the jump / attack checks below, so it must not
@@ -5538,6 +5711,21 @@ update_player::
 		or			a, a
 		ret			nz				; message opened: freeze this frame
 	chest_done:
+
+		; --- VER 1.6: the dying challenger (area 5): the
+		; same UP edge ---
+		ld			a, [WK_KEYS_PREV]
+		ld			b, a
+		ld			a, [WK_KEYS]
+		cpl
+		and			a, b			; A = newly pressed row-8 bits
+		bit			6, a			; UP
+		jr			z, chal_done
+		call		try_challenger
+		ld			a, [WK_MSG]
+		or			a, a
+		ret			nz				; message opened: freeze this frame
+	chal_done:
 
 		; --- door / path warps (VER 1.4): UP and DOWN edges.
 		; The switch itself runs at the end of update_player
@@ -6865,7 +7053,110 @@ update_sprite::
 		ld			[WK_T2], hl
 	npc_done:
 
-		; --- plane 26: terminator ---
+		; --- plane 26: VER 1.6: the Bane Orb HUD icon,
+		; shown on the HUD row once the orb is held (story
+		; bit1), right of the gold readout ---
+		ld			hl, [WK_T2]
+		ld			a, [WK_STORY]
+		and			a, 0x02
+		ld			a, HIDE_Y
+		jr			z, orb_icon_emit
+		xor			a, a			; Y = 0: the HUD row
+	orb_icon_emit:
+		ld			b, 0
+		ld			c, 110
+		ld			d, 0
+		ld			e, BANE_TILE
+		call		emit_plane
+		ld			[WK_T2], hl
+
+		; --- plane 27: VER 1.6 story event: the challenger
+		; (area 5: standing before his last words, fallen
+		; after) or the Bane Orb light (area 6: only while
+		; heard-of and unclaimed, two sparkle frames with
+		; a gentle bob) ---
+		ld			a, [WK_AREA]
+		cp			a, 5
+		jr			z, ev_chal
+		cp			a, 6
+		jp			nz, ev_hide
+		ld			a, [WK_STORY]
+		and			a, 0x03
+		cp			a, 0x01			; heard, not yet held
+		jp			nz, ev_hide
+		ld			hl, GLOW_X
+		ld			a, [WK_FRAME]
+		and			a, 0x10
+		ld			e, GLOW_TILE
+		jr			z, ev_glow_pat
+		ld			e, GLOW_TILE_B
+	ev_glow_pat:
+		ld			a, e
+		ld			[WK_T1 + 1], a	; the pattern (DE dies in the clip math)
+		ld			a, GLOW_TOP - 16
+		ld			[WK_T1], a		; attribute Y base
+		ld			a, [WK_FRAME]
+		and			a, 0x20
+		jr			z, ev_clip		; bob: -2 on the other phase
+		ld			a, [WK_T1]
+		sub			a, 2
+		ld			[WK_T1], a
+		jr			ev_clip
+	ev_chal:
+		ld			hl, CHAL_X
+		ld			a, [WK_STORY]
+		and			a, 0x01
+		ld			e, CHAL_TILE
+		jr			z, ev_chal_pat
+		ld			e, CHAL_DOWN_TILE	; fallen, forever
+	ev_chal_pat:
+		ld			a, e
+		ld			[WK_T1 + 1], a	; the pattern (DE dies in the clip math)
+		ld			a, CHAL_TOP - 16
+		ld			[WK_T1], a
+	ev_clip:
+		; HL = world X, E = pattern, [WK_T1] = attribute Y:
+		; the chest emit's clipping idiom
+		ld			de, [WK_CAMX]
+		or			a, a
+		sbc			hl, de			; HL = screen X (signed)
+		push		hl
+		ld			de, 16
+		add			hl, de			; t = screen X + 16
+		ld			a, h
+		or			a, l
+		jr			z, ev_hide_p	; t == 0: fully off the left edge
+		ld			de, 272
+		or			a, a
+		sbc			hl, de
+		jr			nc, ev_hide_p	; t >= 272: fully off either edge
+		pop			hl				; HL = screen X
+		ld			c, l
+		ld			a, h
+		and			a, 0x03
+		ld			d, a
+		ld			b, 0x00
+		ld			a, [WK_T1 + 1]
+		ld			e, a			; the pattern, restored
+		ld			a, [WK_T1]
+		ld			hl, [WK_T2]
+		call		emit_plane
+		ld			[WK_T2], hl
+		jr			ev_done
+	ev_hide_p:
+		pop			hl				; discard the saved screen X
+	ev_hide:
+		ld			hl, [WK_T2]
+		ld			a, HIDE_Y
+		ld			b, 0
+		ld			c, 0
+		ld			d, 0
+		ld			e, CHAL_TILE
+		call		emit_plane
+		ld			[WK_T2], hl
+	ev_done:
+
+		; --- plane 28: terminator ---
 		ld			hl, [WK_T2]
 		ld			a, 216
 		ld			b, 0
@@ -6881,13 +7172,13 @@ update_sprite::
 		ld			a, SAT3_HI
 		call		vram_write_addr
 		ld			hl, WK_SATBUF
-		ld			bc, (216 << 8) | IO_VDP_PORT0
+		ld			bc, (232 << 8) | IO_VDP_PORT0
 		otir
 		ld			hl, VRAM_SAT3B
 		ld			a, SAT3_HI
 		call		vram_write_addr
 		ld			hl, WK_SATBUF
-		ld			bc, (216 << 8) | IO_VDP_PORT0
+		ld			bc, (232 << 8) | IO_VDP_PORT0
 		otir
 		ret
 		endscope
@@ -7392,6 +7683,65 @@ try_talk::
 		endscope
 
 ; -----------------------------------------------------------------------------
+;	VER 1.6: talk to the dying challenger in the crystal
+;	cave (area 5). Same shape as the inn talk (grounded, not
+;	mid-swing, within +/-24 dots, on his own ground line).
+;	The event is one-shot: story bit0 is set the moment the
+;	talk starts, so he never speaks again -- from the next
+;	frame on he lies fallen (update_sprite draws the fallen
+;	pattern), and the bit reaches the save record at the
+;	inn. His three lines run through the message chain
+;	(WK_MSG_CHAIN; see umi_close).
+; -----------------------------------------------------------------------------
+		scope		sc_try_challenger
+try_challenger::
+		ld			a, [WK_AREA]	; the challenger is in area 5
+		cp			a, 5
+		ret			nz
+		ld			a, [WK_STORY]
+		and			a, 0x01
+		ret			nz				; his words are spent
+		ld			a, [WK_ON_GROUND]
+		or			a, a
+		ret			z				; airborne
+		ld			a, [WK_PLAYER_Y]
+		add			a, 16			; feet line
+		cp			a, CHAL_TOP
+		ret			nz				; not on his ground
+		ld			a, [WK_ATK_T]
+		or			a, a
+		ret			nz				; mid-swing
+		ld			hl, [WK_PLAYER_X]
+		ld			de, CHAL_X - 24
+		or			a, a
+		sbc			hl, de
+		ret			c				; left of the talk range
+		ld			hl, [WK_PLAYER_X]
+		ld			de, CHAL_X + 25
+		or			a, a
+		sbc			hl, de
+		ret			nc				; right of the talk range
+		; --- his last words begin: the event flag goes in
+		; at once, so even a reset mid-speech leaves him
+		; silent (the talk itself is not repeatable) ---
+		ld			a, [WK_STORY]
+		or			a, 0x01
+		ld			[WK_STORY], a
+		ld			a, SE_TALK
+		call		se_start
+		ld			hl, msg_chal_1
+		ld			[WK_MSG_TEXT], hl
+		ld			hl, chal_chain	; lines 2 and 3 follow on close
+		ld			[WK_MSG_CHAIN], hl
+		xor			a, a
+		ld			[WK_MSG_MODE], a	; plain window mode
+		call		msg_draw
+		ld			a, 1
+		ld			[WK_MSG], a
+		ret
+		endscope
+
+; -----------------------------------------------------------------------------
 ;	Try to talk to the weapon-shop keeper (M9). Same shape
 ;	as the inn talk (try_talk): town area, on the town
 ;	ground, not mid-swing, within SHOP_X +/- 24 -- a range
@@ -7793,6 +8143,27 @@ update_msg_input::
 		bit			5, a			; X
 		ret			z
 	umi_close:
+		; VER 1.6: a chained message (the challenger's
+		; lines) shows its next line instead of closing.
+		ld			hl, [WK_MSG_CHAIN]
+		ld			a, h
+		or			a, l
+		jr			z, umi_close_shut
+		ld			e, [hl]
+		inc			hl
+		ld			d, [hl]
+		inc			hl
+		ld			[WK_MSG_CHAIN], hl
+		ld			a, d
+		or			a, e
+		jr			z, umi_close_shut	; the chain's 0 word: close
+		ex			de, hl
+		ld			[WK_MSG_TEXT], hl
+		call		msg_draw
+		ld			a, SE_TALK
+		call		se_start
+		ret
+	umi_close_shut:
 		call		umi_shut
 		ret
 	umi_death:
@@ -7850,6 +8221,8 @@ update_msg_input::
 umi_shut::
 		xor			a, a
 		ld			[WK_MSG], a
+		ld			hl, 0			; VER 1.6: no chain survives a close
+		ld			[WK_MSG_CHAIN], hl
 		call		msg_restore
 		ld			a, SE_TALK
 		call		se_start
@@ -8740,7 +9113,14 @@ save_write::
 		ld			a, [WK_CHEST_OPEN]
 		ld			[hl], a
 		inc			hl
-		ld			b, 17			; +13..+29 reserved, zero-filled
+		; VER 1.6: +13 carries the story flags (WK_STORY:
+		; the challenger event / the Bane Orb). The record
+		; version stays 2: VER 1.5 records have +13 = 0,
+		; which reads back as "not heard, no orb".
+		ld			a, [WK_STORY]
+		ld			[hl], a
+		inc			hl
+		ld			b, 16			; +14..+29 reserved, zero-filled
 	sw_zero:
 		ld			[hl], 0
 		inc			hl
@@ -9028,6 +9408,7 @@ start_game::
 		ld			[WK_FLAGS], a
 		ld			[WK_CLEAR], a
 		ld			[WK_CHEST_OPEN], a	; VER 1.4: all chests shut
+		ld			[WK_STORY], a	; VER 1.6: no story flags yet
 		jr			sg_common
 	sg_cont:
 		call		save_validate
@@ -9046,7 +9427,19 @@ start_game::
 		ld			[WK_CLEAR], a
 		ld			a, [WK_SAVBUF + 12]
 		ld			[WK_CHEST_OPEN], a	; VER 1.4: chest flags restored
+		ld			a, [WK_SAVBUF + 13]
+		ld			[WK_STORY], a	; VER 1.6: story flags restored
 	sg_common:
+		; VER 1.6: a picture screen (title) leaves its own
+		; palette behind and R#25 unmasked -- restore the
+		; game's palette and the in-game R#25 (SP2 + MSK).
+		ld			hl, pal_data
+		call		upload_palette
+		ld			a, 0x03
+		ld			b, 25
+		call		vdp_wreg
+		ld			hl, 0
+		ld			[WK_MSG_CHAIN], hl	; no stale message chain
 		ld			a, 0xFF		; VER 1.5.1: animator sweep idle
 		ld			[WK_ANIM_COL], a
 		; VER 1.4: seed the flappy RNG from the frame
@@ -9259,88 +9652,56 @@ update_title::
 		endscope
 
 ; -----------------------------------------------------------------------------
-;	VER 1.3.1: paint the title picture from the title tile
-;	map (bank 6, after the field map) with the game's own
-;	column painter, so the title wears the same art as the
-;	game itself: gradient sky, the satellite, brick houses.
-;	The menu box is drawn over it from title_rects.
-; -----------------------------------------------------------------------------
-		scope		sc_title_backdrop
-title_backdrop::
-		ld		a, MAP_TITLE_BANK
-		ld		[WK_MAPBANK], a
-		ld		hl, MAP_TITLE_OFFS
-		ld		de, 0x8000
-		add		hl, de
-		ld		[WK_MAPPTR], hl
-		xor		a, a
-		ld		[WK_SL_PAGE], a	; ring page 0
-		ld		[WK_COLIDX], a
-		ld		[WK_T2], a		; ring DX of the column
-	tbd_loop:
-		call		draw_column
-		ld		a, [WK_T2]
-		add		a, 8
-		ld		[WK_T2], a
-		ld		a, [WK_COLIDX]
-		inc		a
-		ld		[WK_COLIDX], a
-		cp		a, MAP_TITLE_COLS
-		jr		nz, tbd_loop
-		ret
-		endscope
-
-; -----------------------------------------------------------------------------
-;	Draw the title picture: the tile backdrop
-;	(title_backdrop: the game's own tile art, VER 1.3.1),
-;	the menu box over it (title_fill), the game name in
-;	double-size font glyphs, and the menu
-;	lines in normal size (CONTINUE only with a valid save,
-;	CLEARED! only with the clear flag set).
+;	VER 1.6: the title screen is one full-screen picture
+;	(the manual's key visual over a navy band carrying the
+;	baked gold logo and subtitle; gen_pictures.py). The
+;	picture loads with its own palette and R#25 unmasked;
+;	the menu lines are drawn over the band (opaque, the
+;	band colour as backdrop), CLEARED! and the VER stamp
+;	over the picture's lower corners (transparent).
+;	start_game restores the game palette and R#25.
 ; -----------------------------------------------------------------------------
 		scope		sc_title_draw
 title_draw::
-		call		title_backdrop
-		ld			hl, title_rects
-		call		title_fill
-		ld			hl, title_str
-		ld			a, 28			; y
-		ld			b, 40			; x
-		ld			c, 115			; color (title lettering)
-		ld			d, 132			; background index (sky gradient at the logo rows)
-		call		tt_text2x
+		call		blank_display
+		ld			a, 0x01			; R#25: SP2 only -- the left-edge
+		ld			b, 25			; mask must not eat the picture
+		call		vdp_wreg
+		ld			a, PIC_TITLE_BANK
+		call		load_picture
 		ld			hl, menu_new_str
-		ld			a, 118
-		ld			b, 96
-		ld			c, 114
-		ld			d, 124			; background index (menu box)
+		ld			a, TITLE_MENU_Y1	; y: the band's menu lines
+		ld			b, 96			; x
+		ld			c, TITLE_CREAM_IDX
+		ld			d, TITLE_NAVY_IDX
 		call		tt_text1x
 		ld			a, [WK_SAVE_OK]
 		or			a, a
-		jr			z, td_clear
+		jr			z, td_badges
 		ld			hl, menu_cont_str
-		ld			a, 134
+		ld			a, TITLE_MENU_Y2
 		ld			b, 96
-		ld			c, 114
-		ld			d, 124
+		ld			c, TITLE_CREAM_IDX
+		ld			d, TITLE_NAVY_IDX
 		call		tt_text1x
-	td_clear:
+	td_badges:
 		ld			a, [WK_SAVE_CLEAR]
 		or			a, a
 		jr			z, td_ver
 		ld			hl, clear_str
-		ld			a, 158
-		ld			b, 96
-		ld			c, 47
-		ld			d, 147			; background index (sky gradient at the badge row)
-		call		tt_text1x
+		ld			a, 136			; the picture's lower right,
+		ld			b, 186			; over the harbour lights
+		ld			c, TITLE_GOLD_IDX
+		ld			d, 0
+		call		tt_text1x_trans
 	td_ver:
 		ld			hl, ver_str
-		ld			a, 196			; y (over the soil strip)
-		ld			b, 184			; x (9 chars: ends at dot 255)
-		ld			c, 63			; color (brass on soil)
-		ld			d, 36			; background index (soil)
-		call		tt_text1x
+		ld			a, 136			; the picture's lower left
+		ld			b, 6
+		ld			c, TITLE_VER_IDX
+		ld			d, 0
+		call		tt_text1x_trans
+		call		unblank_display
 		ret
 		endscope
 
@@ -9349,6 +9710,18 @@ tt_text1x::
 		push		af
 		ld			a, 1
 		ld			[WK_TXT_SCALE], a
+		xor			a, a
+		ld			[WK_TXT_TRANS], a
+		pop			af
+		jr			tt_text
+		endscope
+
+		scope		sc_tt_text1x_trans
+tt_text1x_trans::
+		push		af
+		ld			a, 1
+		ld			[WK_TXT_SCALE], a
+		ld			[WK_TXT_TRANS], a
 		pop			af
 		jr			tt_text
 		endscope
@@ -9358,6 +9731,8 @@ tt_text2x::
 		push		af
 		ld			a, 2
 		ld			[WK_TXT_SCALE], a
+		xor			a, a
+		ld			[WK_TXT_TRANS], a
 		pop			af
 		jr			tt_text
 		endscope
@@ -9452,6 +9827,9 @@ tt_text::
 tt_build_row::
 		ld			a, d
 		ld			[WK_MSG_ROW], a
+		ld			a, [WK_TXT_TRANS]
+		or			a, a
+		jr			nz, tb_readbg
 		ld			hl, WK_MSGBUF
 		ld			b, 0			; 256 bytes
 		ld			a, [WK_TXT_BG]
@@ -9459,6 +9837,35 @@ tt_build_row::
 		ld			[hl], a
 		inc			hl
 		djnz		tb_fill
+		jr			tb_chars
+	tb_readbg:
+		; VER 1.6 transparent text: seed the row buffer with
+		; the VRAM line itself, so only the glyphs land on
+		; top of the picture (CLEARED! / VER on the title).
+		ld			a, [WK_MSG_Y]
+		ld			b, a
+		ld			a, [WK_MSG_TROW]
+		add			a, b			; the line (scale 1)
+		ld			[WK_T1], a
+		srl			a
+		srl			a
+		srl			a
+		srl			a
+		srl			a
+		srl			a				; line >> 6: A15-A14 for R#14
+		ld			b, 14
+		call		vdp_wreg
+		xor			a, a
+		out			[IO_VDP_PORT1], a	; address bits 7-0 = 0
+		ld			a, [WK_T1]
+		rlca
+		rlca
+		and			a, 0x3F			; address bits 13-8, read mode
+		out			[IO_VDP_PORT1], a
+		ld			hl, WK_MSGBUF
+		ld			bc, (0 << 8) | IO_VDP_PORT0
+		inir
+	tb_chars:
 		ld			hl, [WK_MSG_SRC]
 		ld			[WK_MSG_TPTR], hl
 		xor			a, a
@@ -9576,147 +9983,28 @@ tt_write_run::
 		endscope
 
 ; -----------------------------------------------------------------------------
-;	Fill a page-0 backdrop with HMMV rectangles from a rect
-;	table (same 12-byte record format as the world rectangle
-;	table). In) HL = the table (title_rects / ending_rects).
-; -----------------------------------------------------------------------------
-		scope		sc_title_fill
-title_fill::
-		ld			[WK_TBLPTR], hl
-	tf_loop:
-		ld			hl, [WK_TBLPTR]
-		ld			a, [hl]
-		cp			a, 0xFF
-		ret			z
-		inc			hl
-		ld			e, [hl]
-		inc			hl
-		ld			d, [hl]
-		inc			hl
-		ld			[WK_T1], de		; DX
-		ld			a, [hl]
-		ld			[WK_R_RY], a	; DY (low byte)
-		inc			hl
-		inc			hl
-		ld			e, [hl]
-		inc			hl
-		ld			d, [hl]
-		inc			hl
-		ld			[WK_T2], de		; NX
-		ld			a, [hl]
-		ld			[WK_R_RH], a	; NY (low byte)
-		inc			hl
-		inc			hl
-		ld			a, [hl]
-		ld			[WK_R_COL], a	; color
-		inc			hl
-		inc			hl				; skip ARG
-		inc			hl				; skip CMD
-		ld			[WK_TBLPTR], hl
-		; HMMV block (same byte layout as draw_slice)
-		ld			hl, WK_CMDBUF
-		ld			a, [WK_T1]
-		ld			[hl], a
-		inc			hl
-		ld			a, [WK_T1 + 1]
-		ld			[hl], a
-		inc			hl
-		ld			a, [WK_R_RY]
-		ld			[hl], a
-		inc			hl
-		xor			a, a			; DY high = page 0
-		ld			[hl], a
-		inc			hl
-		ld			a, [WK_T2]
-		ld			[hl], a
-		inc			hl
-		ld			a, [WK_T2 + 1]
-		ld			[hl], a
-		inc			hl
-		ld			a, [WK_R_RH]
-		ld			[hl], a
-		inc			hl
-		xor			a, a			; NY high
-		ld			[hl], a
-		inc			hl
-		ld			a, [WK_R_COL]
-		ld			[hl], a
-		inc			hl
-		xor			a, a			; ARG
-		ld			[hl], a
-		inc			hl
-		ld			a, 0xC0			; CMD = HMMV
-		ld			[hl], a
-		call		wait_cmd		; VER 1.5.2: wait at entry (see copy_tile_cell)
-		ld			a, 36
-		ld			b, 17
-		call		vdp_wreg
-		ld			hl, WK_CMDBUF
-		ld			bc, (11 << 8) | IO_VDP_PORT3
-		otir
-		; (no trailing wait: VER 1.5.2, see above)
-		jr			tf_loop
-		endscope
-
-; -----------------------------------------------------------------------------
-;	Title screen sprites: the hero (plane 0), the sword
-;	cursor next to the selected menu line (plane 1), an
-;	enemy facing the hero (plane 2), the innkeeper (plane
-;	14), everything else hidden, terminator on plane 15.
+;	Title screen sprites: only the sword cursor remains
+;	(plane 0), beside the selected menu line; plane 1 is
+;	the terminator. The picture palette keeps entries 0-15
+;	identical to the game's, so the cursor keeps its colours.
 ; -----------------------------------------------------------------------------
 		scope		sc_title_sprites
 title_sprites::
 		ld			hl, WK_SATBUF
 		ld			[WK_T2], hl
-		; plane 0: hero
-		ld			a, GROUND_Y
-		ld			b, 0x00
-		ld			c, 32
-		ld			d, 0
-		ld			e, 0x00			; PX0
-		call		ts_emit
-		; plane 1: sword cursor at the selected line
+		; plane 0: sword cursor at the selected line
 		ld			a, [WK_TSEL]
-		add			a, a
-		add			a, a
-		add			a, a
-		add			a, a			; * 16
-		add			a, 113			; line y - 5
+		or			a, a
+		ld			a, TITLE_MENU_Y1 - 5	; NEW GAME line y - 5
+		jr			z, ts_cur
+		ld			a, TITLE_MENU_Y2 - 5	; CONTINUE line y - 5
+	ts_cur:
 		ld			b, 0x00
-		ld			c, 76
+		ld			c, 74
 		ld			d, 0
-		ld			e, 0x01			; PX1
+		ld			e, 0x01			; PX1 (the sword)
 		call		ts_emit
-		; plane 2: enemy, mirrored to face left
-		ld			a, GROUND_Y
-		ld			b, 0x10			; RVX
-		ld			c, 208
-		ld			d, 0
-		ld			e, 0x02			; PX2
-		call		ts_emit
-		; planes 3-13: hidden
-		ld			a, 11
-		ld			[WK_EN_I], a
-	ts_hide:
-		ld			a, HIDE_Y
-		ld			b, 0x00
-		ld			c, 0
-		ld			d, 0
-		ld			e, 0x02
-		call		ts_emit
-		ld			a, [WK_EN_I]
-		dec			a
-		ld			[WK_EN_I], a
-		jr			nz, ts_hide
-		; plane 14: innkeeper (left of centre, so it never
-		; covers the CLEARED! badge under the menu box)
-		ld			a, GROUND_Y
-		ld			b, 0x00
-		ld			c, 56
-		ld			d, 0
-		ld			e, 0x0F			; PX15
-		call		ts_emit
-		; plane 15: terminator
+		; plane 1: terminator
 		ld			a, 216
 		ld			b, 0x00
 		ld			c, 0
@@ -9728,13 +10016,13 @@ title_sprites::
 		ld			a, SAT3_HI
 		call		vram_write_addr
 		ld			hl, WK_SATBUF
-		ld			bc, (128 << 8) | IO_VDP_PORT0
+		ld			bc, (16 << 8) | IO_VDP_PORT0
 		otir
 		ld			hl, VRAM_SAT3B
 		ld			a, SAT3_HI
 		call		vram_write_addr
 		ld			hl, WK_SATBUF
-		ld			bc, (128 << 8) | IO_VDP_PORT0
+		ld			bc, (16 << 8) | IO_VDP_PORT0
 		otir
 		ret
 	ts_emit:
@@ -9746,13 +10034,11 @@ title_sprites::
 
 
 ; -----------------------------------------------------------------------------
-;	M8: the ending. start_ending switches WK_STATE to 2 and
-;	draws the dawn picture on page 0 (the title's method: HMMV
-;	rectangles plus tt_text lines, camera at 0). The hero and
-;	the innkeeper stand on the quay with the Astra Orb
-;	bobbing between them (ending_sprites). A fresh SPACE / X
-;	press (or joystick trigger A) returns to the title
-;	screen, where the CLEARED! badge now shows.
+;	M8: the ending. start_ending switches WK_STATE to 2;
+;	VER 1.6 draws the ending as one full-screen picture
+;	(ending_draw). A fresh SPACE / X press (or joystick
+;	trigger A) returns to the title screen, where the
+;	CLEARED! badge now shows.
 ; -----------------------------------------------------------------------------
 		scope		sc_start_ending
 start_ending::
@@ -9770,50 +10056,17 @@ start_ending::
 
 		scope		sc_ending_draw
 ending_draw::
-		ld			hl, ending_rects
-		call		title_fill
-		ld			hl, end_str_title
-		ld			a, 34
-		ld			b, 72
-		ld			c, 122
-		ld			d, 119			; background: high dawn band
-		call		tt_text2x
-		ld			hl, end_str_1
-		ld			a, 84
-		ld			b, 20
-		ld			c, 114
-		ld			d, 120			; background: low dawn band
-		call		tt_text1x
-		ld			hl, end_str_2
-		ld			a, 100
-		ld			b, 28
-		ld			c, 114
-		ld			d, 120
-		call		tt_text1x
-		ld			hl, end_str_3
-		ld			a, 116
-		ld			b, 20
-		ld			c, 114
-		ld			d, 120
-		call		tt_text1x
-		ld			hl, end_str_4
-		ld			a, 132
-		ld			b, 28
-		ld			c, 114
-		ld			d, 121			; background: harbour band
-		call		tt_text1x
-		ld			hl, end_str_5
-		ld			a, 148
-		ld			b, 20
-		ld			c, 114
-		ld			d, 121
-		call		tt_text1x
-		ld			hl, end_str_press
-		ld			a, 176
-		ld			b, 84
-		ld			c, 122
-		ld			d, 112			; background: the quay
-		call		tt_text1x
+		; VER 1.6: the ending is one full-screen picture
+		; (the key visual full-bleed, the gold THE END logo
+		; and the ending lines baked in; gen_pictures.py),
+		; loaded with its own palette, R#25 unmasked.
+		call		blank_display
+		ld			a, 0x01
+		ld			b, 25
+		call		vdp_wreg
+		ld			a, PIC_ENDING_BANK
+		call		load_picture
+		call		unblank_display
 		ret
 		endscope
 
@@ -9893,63 +10146,32 @@ update_ending::
 		endscope
 
 ; -----------------------------------------------------------------------------
-;	Ending screen sprites: the hero (plane 0), the Astra Orb
-;	bobbing gently (plane 1), the innkeeper (plane 2) and
-;	the terminator (plane 3), uploaded directly like the
-;	title's table.
+;	Ending screen sprites: VER 1.6 parks the terminator
+;	only -- the picture carries the scene.
 ; -----------------------------------------------------------------------------
 		scope		sc_ending_sprites
 ending_sprites::
+		; VER 1.6: the picture carries the scene now; the
+		; sprite layer only parks its terminator.
 		ld			hl, WK_SATBUF
 		ld			[WK_T2], hl
-		; plane 0: the hero, facing right toward the orb
-		ld			a, GROUND_Y
-		ld			b, 0x00
-		ld			c, 96
-		ld			d, 0
-		ld			e, 0x00			; PX0
-		call		es_emit
-		; plane 1: the Astra Orb, bobbing with the frame counter
-		ld			a, [WK_FRAME]
-		and			a, 0x20
-		jr			z, es_orb_hi
-		ld			a, 140
-		jr			es_orb
-	es_orb_hi:
-		ld			a, 136
-	es_orb:
-		ld			b, 0x00
-		ld			c, 124
-		ld			d, 0
-		ld			e, ORB_TILE
-		call		es_emit
-		; plane 2: the innkeeper
-		ld			a, GROUND_Y
-		ld			b, 0x00
-		ld			c, 152
-		ld			d, 0
-		ld			e, NPC_TILE		; PX15
-		call		es_emit
-		; plane 3: terminator
 		ld			a, 216
 		ld			b, 0x00
 		ld			c, 0
 		ld			d, 0
 		ld			e, 0x00
 		call		es_emit
-		; upload the table (4 planes = 32 bytes;
-		; VER 1.2.1: both SAT copies)
 		ld			hl, VRAM_SAT3
 		ld			a, SAT3_HI
 		call		vram_write_addr
 		ld			hl, WK_SATBUF
-		ld			bc, (32 << 8) | IO_VDP_PORT0
+		ld			bc, (8 << 8) | IO_VDP_PORT0
 		otir
 		ld			hl, VRAM_SAT3B
 		ld			a, SAT3_HI
 		call		vram_write_addr
 		ld			hl, WK_SATBUF
-		ld			bc, (32 << 8) | IO_VDP_PORT0
+		ld			bc, (8 << 8) | IO_VDP_PORT0
 		otir
 		ret
 	es_emit:
@@ -9960,143 +10182,12 @@ ending_sprites::
 		endscope
 
 ; -----------------------------------------------------------------------------
-;	Ending texts (M8). All lines use glyphs defined in
-;	msg_font (0x20-0x5A) and are original.
+;	VER 1.6: the ending texts and title/menu strings moved
+;	to bank 2 (data.asm); the ending and title backdrops
+;	are the baked pictures now (pic_title.bin /
+;	pic_ending.bin), so end_str_*, ending_rects and
+;	title_rects are gone.
 ; -----------------------------------------------------------------------------
-end_str_title::
-		defb		"THE END", 0
-end_str_1::
-		defb		"THE ABYSS KING HAS FALLEN.", 0
-end_str_2::
-		defb		"RIO BROUGHT THE ASTRA ORB", 0
-end_str_3::
-		defb		"BACK TO THE TOWN OF SERENA.", 0
-end_str_4::
-		defb		"THE LIGHTS CAME ON AGAIN,", 0
-end_str_5::
-		defb		"ONE BY ONE OVER THE HARBOR.", 0
-end_str_press::
-		defb		"PRESS SPACE", 0
-
-; -----------------------------------------------------------------------------
-;	Ending backdrop rectangles: flag, DX, DY, NX, NY (words),
-;	color byte, ARG, CMD -- the title table's record format.
-; -----------------------------------------------------------------------------
-ending_rects::
-		defb		0
-		defw		0, 0, 256, 64
-		defb		119, 0, 0xC0		; dawn sky, high band
-		defb		0
-		defw		0, 64, 256, 64
-		defb		120, 0, 0xC0		; dawn sky, low band
-		defb		0
-		defw		0, 128, 256, 40
-		defb		121, 0, 0xC0		; the brightening harbour
-		defb		0
-		defw		0, 168, 256, 44
-		defb		112, 0, 0xC0		; the dark quay
-		defb		0
-		defw		196, 18, 28, 28
-		defb		122, 0, 0xC0		; the rising sun
-		defb		0
-		defw		1, 62, 20, 10
-		defb		123, 0, 0xC0		; tower silhouette, battlements
-		defb		0
-		defw		4, 72, 14, 96
-		defb		123, 0, 0xC0		; tower silhouette
-		defb		0
-		defw		24, 184, 6, 8
-		defb		58, 0, 0xC0		; a lit window
-		defb		0
-		defw		120, 192, 6, 8
-		defb		58, 0, 0xC0		; another window
-		defb		0
-		defw		226, 184, 6, 8
-		defb		58, 0, 0xC0		; another window
-		defb		0
-		defw		150, 198, 60, 4
-		defb		120, 0, 0xC0		; light on the water
-		defb		0xFF
-
-
-; -----------------------------------------------------------------------------
-;	Message texts (M6): the inn lines depend on the save
-;	outcome (SPEC2 section 4.2); the SRAM-less case keeps the
-;	M5 line (msg_text below). All lines use glyphs defined in
-;	msg_font (0x20-0x5A) and fit the 27-character window.
-; -----------------------------------------------------------------------------
-msg_text_healed::
-		defb		"HEALED! RECORD SAVED.", 0
-msg_text_herb::
-		defb		"LIFE HERB! MAX HP +4!", 0
-msg_text_got::
-		defb		"YOU GOT ", 0
-msg_text_gtail::
-		defb		" GOLD!", 0
-msg_text_saved::
-		defb		"RECORD SAVED. TAKE CARE!", 0
-msg_text_denied::
-		defb		"NO GOLD... RECORD SAVED.", 0
-msg_text_dead::
-		defb		"DOWN! SPACE:TOWN X:TITLE", 0
-msg_text_boss::
-		defb		"VALG: THE ORB IS MINE NOW!", 0
-msg_text_quiet::
-		defb		"THE TOWER IS QUIET NOW.", 0
-msg_text_door_open::
-		defb		"THE BLACK DOOR STANDS OPEN.", 0
-msg_text_final::
-		defb		"NULGARDE: GIVE ME THE ORB.", 0
-msg_text_quiet_final::
-		defb		"THE ABYSS IS SILENT NOW.", 0
-; Shop lines (M9): one line per state, each with its price
-; and the buy key (the window holds a single line). All use
-; glyphs defined in msg_font and fit the 27-character window.
-shop_txt_sw2::
-		defb		"SWORD LV2: 100G. SPC:BUY", 0
-shop_txt_sw3::
-		defb		"SWORD LV3: 300G. SPC:BUY", 0
-shop_txt_sw4::
-		defb		"SWORD LV4: 800G. SPC:BUY", 0
-shop_txt_swmax::
-		defb		"SWORD LV4: MAX LEVEL.", 0
-shop_txt_herb::
-		defb		"LIFE HERB: 150G. SPC:BUY", 0
-shop_txt_herbmax::
-		defb		"LIFE HERB: HP IS MAX.", 0
-shop_txt_deny::
-		defb		"NOT ENOUGH GOLD.", 0
-title_str::
-		defb		"ASTRA SWORD", 0
-menu_new_str::
-		defb		"NEW GAME", 0
-menu_cont_str::
-		defb		"CONTINUE", 0
-clear_str::
-		defb		"CLEARED!", 0
-ver_str::
-		defb		"VER 1.5.2", 0
-
-; -----------------------------------------------------------------------------
-;	Title rectangles (VER 1.3.1: only the menu box is left;
-;	the backdrop itself is the tile picture painted by
-;	title_backdrop). Record format: flag, DX, DY, NX, NY
-;	(words), color byte, ARG, CMD.
-; -----------------------------------------------------------------------------
-title_rects::
-		defb		0
-		defw		83, 109, 90, 42
-		defb		113, 0, 0xC0		; menu box frame
-		defb		0
-		defw		84, 110, 88, 40
-		defb		124, 0, 0xC0		; menu box
-		defb		0xFF
-
-; -----------------------------------------------------------------------------
-;	Message text (M5): the inn's fixed one line (SPEC section 1).
-; -----------------------------------------------------------------------------
-msg_text::
-		defb		"ASTRA INN: 10G FOR FULL HP!", 0
 
 ; -----------------------------------------------------------------------------
 ;	VER 1.4: the message font and the BGM song data moved

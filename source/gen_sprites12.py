@@ -217,6 +217,111 @@ GUARD_B = [
     "..KKK.....KKK...",
 ]
 
+# ----------------------------------------------------------------
+# VER 1.6 tiles: the dying challenger (standing / fallen), the
+# light of the Bane Orb (two sparkle frames) and the Bane Orb
+# itself (the HUD icon). Colours: H hood green 3, S skin 12,
+# N cloak dark blue 11, W bandage white 6, D leather 8,
+# F blade light 15, E gold 14, C orb light 4, B orb shade 5.
+# ----------------------------------------------------------------
+_CM2 = {'.': 0, 'K': 1, 'H': 3, 'C': 4, 'B': 5, 'W': 6,
+        'D': 8, 'N': 11, 'S': 12, 'F': 15, 'E': 14, '#': 6}
+
+CHAL = [
+    "................",
+    ".....HHHH.......",
+    "....HHHHHH......",
+    "....HSSSSH......",
+    "....HSKSSH......",
+    "...NNNNNN.......",
+    "..NNWWNNN..F....",
+    "..NWWNNN...F....",
+    "..NNWWNNN..F....",
+    "...NNNNN...E....",
+    "...NDDDN...F....",
+    "...NNNNN...F....",
+    "...NNNNN...F....",
+    "...NN.NN...F....",
+    "...NN.NN...F....",
+    "..DDD.DDD..F....",
+]
+
+CHAL_DOWN = [
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "..HHH...........",
+    ".HSSSHNNNNNNNN..",
+    ".HHHNNWWNNNNNDD.",
+    "....NNNNNNNNDDDD",
+]
+
+GLOW_A = [
+    ".......E........",
+    ".......E........",
+    ".......E........",
+    ".......E........",
+    "....E..E..E.....",
+    ".....E.E.E......",
+    "..E...EFFE...E..",
+    ".EE..EF##FE..EE.",
+    ".EE..EF##FE..EE.",
+    "..E...EFFE...E..",
+    ".....E.E.E......",
+    "....E..E..E.....",
+    ".......E........",
+    ".......E........",
+    ".......E........",
+    ".......E........",
+]
+
+GLOW_B = [
+    "................",
+    ".......E........",
+    ".......E........",
+    ".....E.E.E......",
+    "......EEE.......",
+    "..E..EFFE..E....",
+    "...E.F###F.E....",
+    ".EE..F###F..EE..",
+    ".EE..F###F..EE..",
+    "...E.F###F.E....",
+    "..E..EFFE..E....",
+    "......EEE.......",
+    ".....E.E.E......",
+    ".......E........",
+    ".......E........",
+    "................",
+]
+
+BANE_ORB = [
+    "................",
+    ".......E........",
+    "....E.....E.....",
+    ".....NNNNN......",
+    "...NNCCCCNN.....",
+    "...NCCNNNBN..E..",
+    "..E.NNENNBB.....",
+    "....NNEEEBB.....",
+    "....NNNENBBB....",
+    ".....NBBBBB.....",
+    "....E.BBBB..E...",
+    ".....NNNNN......",
+    ".......E........",
+    "....E.....E.....",
+    ".......E........",
+    "................",
+]
+
 
 def main():
     player = parse_tile("player_tile")
@@ -304,6 +409,16 @@ def main():
              "VER 1.4: strong dashhorn, frame B (pattern 23)"),
         emit("stalactite_tile", tile16(STAL, _CM),
              "VER 1.4: falling stalactite (pattern 24)"),
+        emit("challenger_tile", tile16(CHAL, _CM2),
+             "VER 1.6: the dying challenger (pattern 25)"),
+        emit("challenger_down_tile", tile16(CHAL_DOWN, _CM2),
+             "VER 1.6: the challenger, fallen (pattern 26)"),
+        emit("glow_a_tile", tile16(GLOW_A, _CM2),
+             "VER 1.6: the Bane Orb light, frame A (pattern 27)"),
+        emit("glow_b_tile", tile16(GLOW_B, _CM2),
+             "VER 1.6: the Bane Orb light, frame B (pattern 28)"),
+        emit("bane_orb_tile", tile16(BANE_ORB, _CM2),
+             "VER 1.6: the Bane Orb, HUD icon (pattern 29)"),
     ]
     out = "\n".join(blocks) + "\n"
     (HERE / "asm_tile_block.inc").write_text(out)
@@ -321,9 +436,7 @@ def main():
                 if ch != '.':
                     px[x, y] = pal[CH[ch]]
         img = img.resize((256, 256), Image.NEAREST)
-        _prev = HERE.parent / "hidden_files/ver12_verify/nulgard_preview.png"
-        _prev.parent.mkdir(parents=True, exist_ok=True)
-        img.save(_prev)
+        img.save(HERE.parent / "hidden_files/ver12_verify/nulgard_preview.png")
         print("preview saved")
     except ImportError:
         print("PIL not available, no preview")

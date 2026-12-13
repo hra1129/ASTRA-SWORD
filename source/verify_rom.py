@@ -19,7 +19,7 @@ import struct
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
-ROM = HERE.parent / "files" / "astra_sword_ver152.rom"
+ROM = HERE.parent / "files" / "astra_sword_ver16.rom"
 
 
 def sym(name):
@@ -189,7 +189,7 @@ def main():
     # --- NPC / inn, message window, sound ---
     npc_row = bytes([0x00, 0xDD, 0xDD, 0x66, 0x66, 0xDD, 0xDD, 0x00])
     check(npc_row in code, "NPC tile apron row bytes are present")
-    check(b"ASTRA INN: 10G FOR FULL HP!" in code,
+    check(b"ASTRA INN: 10G FOR FULL HP!" in data,
           "inn message text (fixed one line) is present")
     font_a = bytes([0x3C, 0x42, 0x42, 0x7E, 0x42, 0x42, 0x42, 0x00])
     check(font_a in data, "message font glyph 'A' rows are present (bank 2 since VER 1.4)")
@@ -205,20 +205,20 @@ def main():
                        0x36, 0x56, 0x23, 0x36, 0x31])
     check(magic_seq in code,
           "save-record magic 'ASV1' immediate stores are present")
-    check(b"ASTRA SWORD" in code, "title string is present")
-    check(b"NEW GAME" in code, "menu string NEW GAME is present")
-    check(b"CONTINUE" in code, "menu string CONTINUE is present")
-    check(b"CLEARED!" in code, "CLEARED! badge string is present")
-    check(b"RECORD SAVED" in code, "inn save lines are present")
-    check(b"DOWN! SPACE:TOWN X:TITLE" in code,
+    check(b"ASTRA INN: 10G FOR FULL HP!" in data, "inn fixed line is present (bank 2 since VER 1.6)")
+    check(b"NEW GAME" in data, "menu string NEW GAME is present")
+    check(b"CONTINUE" in data, "menu string CONTINUE is present")
+    check(b"CLEARED!" in data, "CLEARED! badge string is present")
+    check(b"RECORD SAVED" in data, "inn save lines are present")
+    check(b"DOWN! SPACE:TOWN X:TITLE" in data,
           "game-over line is present")
     check(b"\x3E\x40" in code, "SRAM window select (LD A,0x40) is present")
     check(b"\xCD\xD5\x00" in code, "code calls GTSTCK (0x00D5) for the title joystick")
-    check(b"VER 1.5.2" in code, "title version string is VER 1.5.2")
+    check(b"VER 1.6" in data, "title version string is VER 1.6 (bank 2)")
     check(bytes([5, 0, 216, 1, 168, 0, 100, 0, 6, 1, 88, 2, 168, 1, 0, 0]) in code,
           "chest table entries #0/#1 are adjacent (8-byte stride, VER 1.4 diag7)")
-    check(b"YOU GOT " in code, "chest gold line head is present (VER 1.4)")
-    check(b"LIFE HERB! MAX HP +4!" in code, "chest herb line is present (VER 1.4)")
+    check(b"YOU GOT " in data, "chest gold line head is present (VER 1.4)")
+    check(b"LIFE HERB! MAX HP +4!" in data, "chest herb line is present (VER 1.4)")
     check(b"\x3E\x03\x06\x05" in code, "code loads R#5 value 3 (SAT register base 0x30180, VER 1.2.1+)")
 
     # --- bosses (M8 + VER 1.2 generalisation) ---
@@ -229,25 +229,23 @@ def main():
     check(boss_tl_row0 in code, "boss tile TL row 0 bytes (crown spikes) are present")
     check(bytes([0x03, 0x40, 0x64, 0xD4, 0x85]) in data,
           "boss song header (tempo 3, 64 steps, instruments) is present")
-    check(b"VALG: THE ORB IS MINE NOW!" in code,
+    check(b"VALG: THE ORB IS MINE NOW!" in data,
           "boss door speech line is present")
-    check(b"THE TOWER IS QUIET NOW." in code,
+    check(b"THE TOWER IS QUIET NOW." in data,
           "post-clear tower door line is present")
-    check(b"THE END" in code, "ending title string is present")
-    check(b"ONE BY ONE OVER THE HARBOR." in code,
-          "ending last text line is present")
-    check(b"\x01\x98\xD8" in code,
-          "code loads BC with 216 (the 27-plane SAT copy length)")
+    # (VER 1.6: THE END and the ending lines are baked into
+    # the ending picture; see the picture checks below)
+    check(b"\x01\x98\xE8" in code,
+          "code loads BC with 232 (the 29-plane SAT copy length, VER 1.6)")
     valg_rec = bytes([20, 10, 0x2C, 0x01, 1, 2, 24, 16, 30, 20, 36, 24])
     check(valg_rec in code, "boss kind record for VALG (HP 20, gold 300) is present")
     nul_rec = bytes([32, 16, 0xF4, 0x01, 2, 3, 20, 14, 26, 18, 30, 22])
     check(nul_rec in code, "boss kind record for NULGARDE (HP 32, gold 500) is present")
-    check(b"NULGARDE: GIVE ME THE ORB." in code,
+    check(b"NULGARDE: GIVE ME THE ORB." in data,
           "final boss door speech line is present")
-    check(b"THE BLACK DOOR STANDS OPEN." in code,
+    check(b"THE BLACK DOOR STANDS OPEN." in data,
           "mid-boss defeat line is present")
-    check(b"THE ABYSS KING HAS FALLEN." in code,
-          "ending line 1 names the abyss king's fall")
+    # (VER 1.6: ending line 1 is baked into the ending picture)
 
     # --- weapon shop, enemy HP system, balance ---
     check(bytes([1, 2, 3, 5, 2, 2, 4, 12, 5, 8, 1]) in code,
@@ -256,13 +254,13 @@ def main():
           "sword price table (100, 300, 800 as LE words) is present")
     check(bytes([13, 15, 6, 14]) in code,
           "sword tint table (13, 15, 6, 14) is present")
-    check(b"SWORD LV2: 100G. SPC:BUY" in code,
+    check(b"SWORD LV2: 100G. SPC:BUY" in data,
           "shop sword line (Lv2) is present")
-    check(b"SWORD LV4: 800G. SPC:BUY" in code,
+    check(b"SWORD LV4: 800G. SPC:BUY" in data,
           "shop sword line (Lv4) is present")
-    check(b"LIFE HERB: 150G. SPC:BUY" in code,
+    check(b"LIFE HERB: 150G. SPC:BUY" in data,
           "shop herb line is present")
-    check(b"NOT ENOUGH GOLD." in code,
+    check(b"NOT ENOUGH GOLD." in data,
           "shop denial line is present")
     shop_row = bytes([0x00, 0x00, 0xCC, 0xCC, 0xCC, 0xCC, 0x0F, 0xF0])
     check(shop_row in code, "shopkeeper tile face/hammer row bytes are present")
@@ -322,6 +320,35 @@ def main():
     check(bytes([16, 16, 16, 15, 15, 15, 14, 14, 14, 13, 13, 13,
                  12, 12, 12, 11]) in code,
           "warp magnification profile is present in code")
+    # --- VER 1.6: the Bane Orb story line ---
+    check(b"MY SWORD COULD NOT HURT HIM" in data,
+          "challenger line 1 is present (bank 2)")
+    check(b"ONLY A BANE ORB CAN BREAK" in data,
+          "challenger line 2 is present (bank 2)")
+    check(b"HIS SHELL... GHH..." in data,
+          "challenger line 3 is present (bank 2)")
+    check(b"YOU GOT THE BANE ORB!" in data,
+          "Bane Orb acquisition line is present (bank 2)")
+    # the pictures: banks 9-15 (title) and 16-22 (ending)
+    pic_t = 9 * BANK
+    pic_e = 16 * BANK
+    pal2 = BANK2_OFF + (sym("PAL_DATA") - 0x8000)
+    check(data[pic_t:pic_t + 48] == data[pal2:pal2 + 48],
+          "title picture palette entries 0-15 match the game palette")
+    check(data[pic_t + 48:pic_t + 51] == bytes([2, 5, 9]),
+          "title picture palette entry 16 is the navy band colour")
+    band = data[pic_t + 768 + 148 * 256: pic_t + 768 + 212 * 256]
+    check(band.count(16) > 8000,
+          "title picture band rows are mostly the navy index")
+    art = data[pic_t + 768: pic_t + 768 + 148 * 256]
+    check(len(set(art)) > 150,
+          "title picture art uses a rich quantised palette")
+    eart = data[pic_e + 768: pic_e + 768 + 212 * 256]
+    check(len(set(eart)) > 150,
+          "ending picture uses a rich quantised palette")
+    check(data[23 * BANK:24 * BANK] == bytes(BANK),
+          "bank 23 is zero (the pictures end at bank 22)")
+
     print("all structural checks passed")
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assemble the 512 KiB ASCII8 MegaROM image (VER 1.5.1).
+"""Assemble the 512 KiB ASCII8 MegaROM image (VER 1.6).
 
 Layout (8 KiB banks x 64):
   main.bin is assembled for 0x4000-0x7FFF and split into
@@ -16,7 +16,7 @@ import pathlib
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
-OUT = HERE.parent / "files" / "astra_sword_ver152.rom"
+OUT = HERE.parent / "files" / "astra_sword_ver16.rom"
 BANK = 8192
 TOTAL_BANKS = 64
 
@@ -43,9 +43,17 @@ def main():
     bank6 = pad((HERE / "maps_a.bin").read_bytes(), BANK, "maps_a.bin")
     bank7 = pad((HERE / "maps_b.bin").read_bytes(), BANK, "maps_b.bin")
     bank8 = pad((HERE / "maps_c.bin").read_bytes(), BANK, "maps_c.bin")
+    pic_title = (HERE / "pic_title.bin").read_bytes()
+    pic_ending = (HERE / "pic_ending.bin").read_bytes()
+    if len(pic_title) != 55040 or len(pic_ending) != 55040:
+        sys.exit("picture data must be 55,040 bytes each")
+    pics = b""
+    for pic in (pic_title, pic_ending):
+        for i in range(7):
+            pics += pad(pic[i * BANK:(i + 1) * BANK], BANK, "picture bank")
     image = (bank0 + bank1 + bank2 + bank3 + bank4 + bank5
-             + bank6 + bank7 + bank8
-             + bytes(BANK * (TOTAL_BANKS - 9)))
+             + bank6 + bank7 + bank8 + pics
+             + bytes(BANK * (TOTAL_BANKS - 23)))
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_bytes(image)
     print(f"wrote {OUT} ({len(image)} bytes)")

@@ -311,6 +311,7 @@ boss_pad::
 se_table::
 		defw		sed_jump, sed_swing, sed_kill, sed_damage
 		defw		sed_heal, sed_denied, sed_talk, sed_roar, sed_bhit
+		defw		sed_clang
 
 sed_jump::
 		defb		0xBE, 0xFF
@@ -423,3 +424,90 @@ sed_bhit::
 		defb		0x82, 0x00, 5, 0
 		defb		0x78, 0x00, 3, 0
 		defb		0xFF
+
+sed_clang::
+		defb		0xAE, 2					; VER 1.6: the Bane gate clang --
+		defb		0x34, 0x00, 14, 8		; a high metallic ring (period
+		defb		0x27, 0x00, 14, 7		; 52 / 39 alternating, with a
+		defb		0x34, 0x00, 13, 6		; noise tick on channel B),
+		defb		0x27, 0x00, 13, 5		; decaying over ~12 frames: the
+		defb		0x34, 0x00, 12, 4		; sword strikes something no
+		defb		0x27, 0x00, 11, 3		; blade can bite.
+		defb		0x34, 0x00, 10, 2
+		defb		0x27, 0x00, 9, 1
+		defb		0x34, 0x00, 8, 0
+		defb		0x27, 0x00, 6, 0
+		defb		0x34, 0x00, 4, 0
+		defb		0x27, 0x00, 2, 0
+		defb		0xFF
+
+; -----------------------------------------------------------------------------
+;	Text strings, moved here in VER 1.6 (page 1 outgrew
+;	16 KiB again). All lines use glyphs defined in msg_font
+;	(0x20-0x5A) and fit the 27-character window. They are
+;	read through pointers with bank 2 in the page-2 window.
+; -----------------------------------------------------------------------------
+msg_text_healed::
+		defb		"HEALED! RECORD SAVED.", 0
+msg_text_herb::
+		defb		"LIFE HERB! MAX HP +4!", 0
+msg_text_got::
+		defb		"YOU GOT ", 0
+msg_text_gtail::
+		defb		" GOLD!", 0
+msg_text_saved::
+		defb		"RECORD SAVED. TAKE CARE!", 0
+msg_text_denied::
+		defb		"NO GOLD... RECORD SAVED.", 0
+msg_text_dead::
+		defb		"DOWN! SPACE:TOWN X:TITLE", 0
+msg_text_boss::
+		defb		"VALG: THE ORB IS MINE NOW!", 0
+msg_text_quiet::
+		defb		"THE TOWER IS QUIET NOW.", 0
+msg_text_door_open::
+		defb		"THE BLACK DOOR STANDS OPEN.", 0
+msg_text_final::
+		defb		"NULGARDE: GIVE ME THE ORB.", 0
+msg_text_quiet_final::
+		defb		"THE ABYSS IS SILENT NOW.", 0
+shop_txt_sw2::
+		defb		"SWORD LV2: 100G. SPC:BUY", 0
+shop_txt_sw3::
+		defb		"SWORD LV3: 300G. SPC:BUY", 0
+shop_txt_sw4::
+		defb		"SWORD LV4: 800G. SPC:BUY", 0
+shop_txt_swmax::
+		defb		"SWORD LV4: MAX LEVEL.", 0
+shop_txt_herb::
+		defb		"LIFE HERB: 150G. SPC:BUY", 0
+shop_txt_herbmax::
+		defb		"LIFE HERB: HP IS MAX.", 0
+shop_txt_deny::
+		defb		"NOT ENOUGH GOLD.", 0
+menu_new_str::
+		defb		"NEW GAME", 0
+menu_cont_str::
+		defb		"CONTINUE", 0
+clear_str::
+		defb		"CLEARED!", 0
+ver_str::
+		defb		"VER 1.6", 0
+msg_text::
+		defb		"ASTRA INN: 10G FOR FULL HP!", 0
+
+; -----------------------------------------------------------------------------
+;	VER 1.6: the dying challenger's last words (a 3-line
+;	chain, shown one window at a time) and the Bane Orb
+;	acquisition line. The chain table ends with a 0 word.
+; -----------------------------------------------------------------------------
+msg_chal_1::
+		defb		"MY SWORD COULD NOT HURT HIM", 0
+msg_chal_2::
+		defb		"ONLY A BANE ORB CAN BREAK", 0
+msg_chal_3::
+		defb		"HIS SHELL... GHH...", 0
+msg_orb_got::
+		defb		"YOU GOT THE BANE ORB!", 0
+chal_chain::
+		defw		msg_chal_2, msg_chal_3, 0
