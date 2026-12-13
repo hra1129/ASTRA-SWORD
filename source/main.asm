@@ -186,7 +186,26 @@ WK_ANIM_COL		:= 0xC397		; VER 1.5.1: animator sweep cursor (0xFF = idle)
 WK_ANIM_BUD		:= 0xC398		; VER 1.5.1: animator columns left this frame
 WK_ANIM_END		:= 0xC39A		; last ring column of the animator scan
 WK_ANIM_TMP		:= 0xC39B		; animator / warp-emit scratch byte
+; VER 1.5.2: distributed ring painter state (SPEC2 section 16).
+; The painter extends the ring one column at a time, a few
+; cells per frame, instead of VER 1.5.1's 64-dot chunk bursts.
+WK_PNT_RC		:= 0xC03A		; right-edge column being painted
+								; (0xFF = none)
+WK_PNT_RR		:= 0xC03B		; its next row (paints bottom-up:
+								; 26 down to 0)
+WK_PNT_LC		:= 0xC03C		; left-edge column being painted
+								; (0xFF = none)
+WK_PNT_LR		:= 0xC03D		; its next row (paints top-down:
+								; 0 up to 26)
+WK_PNT_BUD		:= 0xC03E		; painter cells left this frame
 WK_ANIM_TGT		:= 0xC800		; per-tile animation targets (256 bytes:
+WK_ANIM_COLS	:= 0xCA00		; VER 1.5.2: this area's animated
+								; columns, ascending (<= 192 bytes)
+WK_ANIM_NCOLS	:= 0xCAC0		; VER 1.5.2: animated column count
+WK_ANIM_IDX		:= 0xCAC1		; VER 1.5.2: sweep index into
+								; WK_ANIM_COLS (0xFF = parked)
+WK_ANIM_FIRST	:= 0xCAC2		; VER 1.5.2: ring first column (frame)
+WK_ANIM_LAST	:= 0xCAC3		; VER 1.5.2: ring last column (frame)
 								; 0 = static, else the tile to copy
 								; over cells showing the index tile;
 								; at phase 0 the target is the base
@@ -326,6 +345,14 @@ TILE_FLAT_ADDR	:= 0x8104		; bank 2: tile flat-colour table
 TILEGFX_BANK	:= 4			; ROM bank of the background tile sheet
 MAP_ROWS		:= 27			; tile rows per map column (216 lines)
 ANIM_COL_BUDGET	:= 8			; VER 1.5.1: animator columns per frame
+ANIM_FIRST_BUDGET := 3		; VER 1.5.2: listed columns on the phase-
+								; change frame itself (the rest of the
+								; pass follows at ANIM_COL_BUDGET): keeps
+								; the phase frame inside one sync on Z80
+PAINT_CELL_BUDGET	:= 9		; VER 1.5.2: ring painter cells per frame
+								; (27 cells = one column every 3 frames
+								; = 2.67 dots/frame at full budget, above
+								; the player's 2 dots/frame walk speed)
 
 ; M4 constants
 HP_MAX			:= 16			; player HP (also the start value)
@@ -596,6 +623,11 @@ main_loop:
 		; sequencers keep running (title BGM = the town theme).
 		call		wait_vblank
 		call		apply_scroll
+		call		wait_cmd		; VER 1.5.2: collect the previous
+								; frame's last VDP command (issue
+								; waits at entry now, so one may
+								; still be running; it had the whole
+								; vblank wait to finish)
 		ld			a, [WK_STATE]
 		cp			a, 2
 		jr			z, main_ending	; M8: the ending screen
@@ -643,6 +675,7 @@ main_loop:
 		jr			nz, main_frame	; title / ending: own sprites, no camera
 		call		update_sprite
 		call		update_camera
+		call		paint_step		; VER 1.5.2: distributed ring painter
 		call		update_tile_anim	; VER 1.5: background animation
 	main_frame:
 		ld			a, [WK_FRAME]
@@ -994,6 +1027,15 @@ fetch_column::
 ; -----------------------------------------------------------------------------
 		scope		sc_copy_tile_cell
 copy_tile_cell::
+		; VER 1.5.2: command issue waits at ENTRY (here and
+		; at the two HMMV sites), not after the OTIR: the
+		; caller's CPU work between two cells (fetch_column,
+		; the target scan, the painter bookkeeping) then
+		; overlaps the previous cell's HMMM execution
+		; instead of spinning in wait_cmd after every cell.
+		; The frame's last command is collected by the
+		; wait_cmd at the top of the main loop.
+		call		wait_cmd
 		; HMMM one cell from the sheet (R#32..):
 		; SX = (tile & 31) * 8, SY = 512 + (tile >> 5) * 8
 		ld			hl, WK_CMDBUF
@@ -1056,7 +1098,7 @@ copy_tile_cell::
 		ld			hl, WK_CMDBUF
 		ld			bc, (15 << 8) | IO_VDP_PORT3
 		otir
-		jp			wait_cmd
+		ret
 		endscope
 
 ; -----------------------------------------------------------------------------
@@ -1148,13 +1190,14 @@ draw_column::
 		ld			a, 0xC0
 		ld			[hl], a			; CMD = HMMV
 		push		bc				; keep the run length in B
+		call		wait_cmd		; VER 1.5.2: wait at entry (see copy_tile_cell)
 		ld			a, 36
 		ld			b, 17
 		call		vdp_wreg		; R#17 = 36 (auto-increment)
 		ld			hl, WK_CMDBUF
 		ld			bc, (11 << 8) | IO_VDP_PORT3
 		otir
-		call		wait_cmd
+		; (no trailing wait: VER 1.5.2, see above)
 		pop			bc				; B = run length again
 		; advance the cell cursor and the row by the run
 		ld			e, b
@@ -1301,84 +1344,120 @@ update_tile_anim::
 		jr			z, uta_sweep	; no change: continue the sweep
 		ld			[hl], b
 		call		anim_rebuild
-		; restart the sweep at the ring's first column
-		ld			hl, [WK_RING_FROM]
-		srl			h
-		rr			l
-		srl			h
-		rr			l
-		srl			h
-		rr			l				; HL = first column
-		ld			a, l
-		ld			[WK_ANIM_COL], a
-		ld			hl, [WK_RING_TO]
-		dec			hl
-		srl			h
-		rr			l
-		srl			h
-		rr			l
-		srl			h
-		rr			l				; HL = last column
-		ld			a, l
-		ld			[WK_ANIM_END], a
+		; VER 1.5.2: restart the sweep at the head of the
+		; area's animated-column list (precomputed by
+		; gen_maps.py, copied in by load_area). Entries
+		; the ring are skipped for free by the sweep.
+		xor			a, a
+		ld			[WK_ANIM_IDX], a
+		ld			a, ANIM_FIRST_BUDGET
+		ld			[WK_ANIM_BUD], a
+		jr			uta_range
 	uta_sweep:
 		ld			a, ANIM_COL_BUDGET
 		ld			[WK_ANIM_BUD], a
+	uta_range:
+		; the ring's current range in columns, once per
+		; frame (FROM/TO cannot move during the sweep:
+		; only the painter moves them, and it runs earlier)
+		ld			hl, [WK_RING_FROM]
+		call		x_to_col
+		ld			[WK_ANIM_FIRST], a
+		ld			hl, [WK_RING_TO]
+		dec			hl
+		call		x_to_col
+		ld			[WK_ANIM_LAST], a
 	uta_col:
-		ld			a, [WK_ANIM_COL]
+		; VER 1.5.2: the sweep walks the area's animated-
+		; column LIST, not every ring column. Up to VER
+		; 1.5.1 it fetched and scanned all 64 ring columns
+		; per pass although only a handful contain animated
+		; tiles; the ablation build (sweep disabled) ran
+		; at ratio 1.00 everywhere, i.e. this scanning was
+		; effectively the whole frame overrun (SPEC2 16).
+		ld			a, [WK_ANIM_IDX]
+		cp			a, 0xFF
+		jp			z, uta_done	; parked (jp: uta_done is out of jr range)
 		ld			b, a
-		ld			a, [WK_ANIM_END]
+		ld			a, [WK_ANIM_NCOLS]
 		cp			a, b
-		jr			c, uta_done	; cursor past the end: finish
+		jr			z, uta_park	; pass complete
+		ld			h, 0xCA		; WK_ANIM_COLS is page-aligned
+		ld			l, b		; HL = &WK_ANIM_COLS[index]
+		ld			a, [hl]		; A = the next animated column
+		ld			b, a
+		ld			a, [WK_ANIM_FIRST]
+		cp			a, b
+		jr			z, uta_check2
+		jr			nc, uta_next_free	; west of the ring: skip, no budget
+	uta_check2:
+		ld			a, [WK_ANIM_LAST]
+		cp			a, b
+		jr			c, uta_park	; east of the ring: pass done
+		; never stamp a column whose ring slot the painter
+		; is refilling for the column 64 away (VER 1.5.2,
+		; the race found by the round-trip audit)
+		ld			a, [WK_PNT_LC]
+		cp			a, 0xFF
+		jr			z, uta_skp_r
+		add			a, 64
+		cp			a, b
+		jr			z, uta_skip
+	uta_skp_r:
+		ld			a, [WK_PNT_RC]
+		cp			a, 0xFF
+		jr			z, uta_skp_go
+		sub			a, 64
+		cp			a, b
+		jr			z, uta_skip
+	uta_skp_go:
 		ld			a, b
+		ld			[WK_ANIM_COL], a
 		ld			[WK_COLIDX], a
 		call		fetch_column
-		; ring position of this column: p = (col * 8) mod 512
-		ld			a, [WK_COLIDX]
-		and			a, 0x20
-		rrca
-		rrca
-		rrca
-		rrca
-		rrca					; page = (col >> 5) & 1
-		ld			[WK_SL_PAGE], a
-		ld			a, [WK_COLIDX]
-		and			a, 0x1F
-		add			a, a
-		add			a, a
-		add			a, a		; DX = (col & 31) * 8
-		ld			[WK_T2], a
+		call		col_ring_pos
 		ld			hl, WK_COLBUF
 		ld			[WK_T1], hl
 		xor			a, a
 		ld			[WK_R_RY], a
 	uta_row:
-		ld			hl, [WK_T1]
-		ld			a, [hl]
+		ld			a, [hl]		; HL walks WK_COLBUF
+		inc			hl
+		push		hl
 		ld			e, a
 		ld			d, 0
 		ld			hl, WK_ANIM_TGT
 		add			hl, de
 		ld			a, [hl]
+		pop			hl
 		or			a, a
 		jr			z, uta_next
 		ld			[WK_R_COL], a
+		push		hl
 		call		copy_tile_cell
+		pop			hl
 	uta_next:
-		ld			hl, [WK_T1]
-		inc			hl
-		ld			[WK_T1], hl
 		ld			a, [WK_R_RY]
 		inc			a
 		ld			[WK_R_RY], a
 		cp			a, MAP_ROWS
 		jr			nz, uta_row
-		ld			hl, WK_ANIM_COL
-		inc			[hl]		; cursor to the next column
+	uta_advance:
+		ld			hl, WK_ANIM_IDX
+		inc			[hl]		; to the next listed column
 		ld			hl, WK_ANIM_BUD
 		dec			[hl]
-		jr			nz, uta_col
+		jp			nz, uta_col
 		ret					; budget spent: resume next frame
+	uta_next_free:
+		ld			hl, WK_ANIM_IDX
+		inc			[hl]
+		jp			uta_col
+	uta_skip:
+		jr			uta_advance
+	uta_park:
+		ld			a, 0xFF
+		ld			[WK_ANIM_IDX], a
 	uta_done:
 		ld			a, 0xFF
 		ld			[WK_ANIM_COL], a	; park the cursor: idle
@@ -1485,86 +1564,261 @@ update_camera::
 		; apply_scroll at the top of the NEXT frame, from the
 		; WK_CAMX stored here -- see the main loop pipeline.)
 
-		; --- extend the ring to the right ---
-		; NEED = min(camX + 256 + RING_LOOKAHEAD, WK_WORLD_W)
+		; VER 1.5.2: the ring is no longer extended here.
+		; paint_step (called right after update_camera in
+		; the main loop) grows it a few cells per frame --
+		; see SPEC2 section 16.
+		ret
+		endscope
+
+; -----------------------------------------------------------------------------
+;	World X in HL to a map column: A = HL >> 3 (low byte).
+;	Clobbers HL.
+; -----------------------------------------------------------------------------
+		scope		sc_x_to_col
+x_to_col::
+		srl			h
+		rr			l
+		srl			h
+		rr			l
+		srl			h
+		rr			l
+		ld			a, l
+		ret
+		endscope
+
+; -----------------------------------------------------------------------------
+;	Ring position of the map column in WK_COLIDX:
+;	WK_SL_PAGE = (col >> 5) & 1, WK_T2 = (col & 31) * 8 (DX).
+;	Clobbers A.
+; -----------------------------------------------------------------------------
+		scope		sc_col_ring_pos
+col_ring_pos::
+		ld			a, [WK_COLIDX]
+		and			a, 0x20
+		rrca
+		rrca
+		rrca
+		rrca
+		rrca				; page = (col >> 5) & 1
+		ld			[WK_SL_PAGE], a
+		ld			a, [WK_COLIDX]
+		and			a, 0x1F
+		add			a, a
+		add			a, a
+		add			a, a		; DX = (col & 31) * 8
+		ld			[WK_T2], a
+		ret
+		endscope
+
+; -----------------------------------------------------------------------------
+;	VER 1.5.2: distributed ring painter (SPEC2 section 16).
+;
+;	Up to VER 1.5.1 the ring was extended in 64-dot chunks:
+;	when the camera crossed a chunk boundary, update_camera
+;	drew 8 columns x up to 27 cells in ONE frame -- several
+;	hundred VDP commands in a burst, then nothing for the
+;	next 31 frames. On the reference emulator that burst
+;	frame (and the animator's phase frames) regularly
+;	overran the vertical sync: the periodic hitch in
+;	horizontal scrolling.
+;
+;	The painter instead keeps one column in flight at each
+;	ring edge and paints at most PAINT_CELL_BUDGET cells per
+;	frame, spread over the frames the column spends inside
+;	the 96-dot lookahead (at least 24 frames even at
+;	knockback speed; a column needs 27 cells, i.e. 3 frames
+;	at full budget). Following the layout suggested from
+;	real play, the left edge paints top-down and the right
+;	edge bottom-up. Every cell is one HMMM from the tile
+;	sheet: the sheet pattern of a flat-coloured tile is a
+;	solid fill of its flat colour (verified for all 30 flat
+;	tiles), so a plain copy is pixel-identical to
+;	draw_column's HMMV runs, at a uniform per-cell cost.
+;
+;	Invariants: WK_RING_FROM / WK_RING_TO only move when a
+;	column COMPLETES (TO += 8 / FROM -= 8, with the far edge
+;	following past 512), so the animator sweep and every
+;	other reader keep seeing whole columns only. A painter
+;	whose column stops being the ring's next column (the
+;	far edge jumped) drops it and restarts cleanly, so a
+;	stale column can never be stamped over a reassigned
+;	ring slot -- the same discipline the VER 1.5.2 sweep
+;	revalidation applies (SPEC2 section 16).
+; -----------------------------------------------------------------------------
+		scope		sc_paint_step
+paint_step::
+		ld			a, PAINT_CELL_BUDGET
+		ld			[WK_PNT_BUD], a
+	; ---------- right edge (bottom-up) ----------
+	ps_right:
+		ld			a, [WK_PNT_RC]
+		cp			a, 0xFF
+		jr			nz, ps_r_paint
+		; NEED_R = min(camX + 256 + RING_LOOKAHEAD, WORLD_W)
 		ld			hl, [WK_CAMX]
 		ld			de, 256 + RING_LOOKAHEAD
 		add			hl, de
 		ld			de, [WK_WORLD_W]
 		or			a, a
 		sbc			hl, de
-		jr			c, need_r_ok
-		jr			z, need_r_ok
+		jr			c, ps_r_need
+		jr			z, ps_r_need
 		ld			hl, [WK_WORLD_W]
-		jr			need_r_set
-	need_r_ok:
+		jr			ps_r_have
+	ps_r_need:
 		ld			hl, [WK_CAMX]
 		ld			de, 256 + RING_LOOKAHEAD
 		add			hl, de
-	need_r_set:
+	ps_r_have:
 		ld			[WK_NEED], hl
-	ext_r_loop:
 		ld			hl, [WK_RING_TO]
 		ld			de, [WK_NEED]
 		or			a, a
 		sbc			hl, de
-		jr			nc, ext_r_done		; TO >= NEED
+		jp			nc, ps_left		; TO >= NEED_R: no work
 		ld			hl, [WK_RING_TO]
-		push		hl
-		call		draw_chunk
-		pop			hl
-		ld			de, 64
+		call		x_to_col
+		ld			[WK_PNT_RC], a
+		ld			a, MAP_ROWS - 1
+		ld			[WK_PNT_RR], a
+	ps_r_paint:
+		; the column must still sit exactly at TO
+		ld			a, [WK_PNT_RC]
+		ld			[WK_COLIDX], a
+		ld			l, a
+		ld			h, 0
+		add			hl, hl
+		add			hl, hl
+		add			hl, hl		; HL = column * 8
+		ld			de, [WK_RING_TO]
+		or			a, a
+		sbc			hl, de
+		jr			nz, ps_r_drop
+		call		fetch_column
+		call		col_ring_pos
+	ps_r_cell:
+		ld			a, [WK_PNT_BUD]
+		or			a, a
+		ret			z			; budget spent (shared budget:
+								; the frame's painting is done)
+		dec			a
+		ld			[WK_PNT_BUD], a
+		ld			a, [WK_PNT_RR]
+		ld			[WK_R_RY], a
+		ld			l, a
+		ld			h, 0
+		ld			de, WK_COLBUF
+		add			hl, de
+		ld			a, [hl]
+		ld			[WK_R_COL], a
+		call		copy_tile_cell
+		ld			a, [WK_PNT_RR]
+		dec			a
+		ld			[WK_PNT_RR], a
+		cp			a, 0xFF
+		jr			nz, ps_r_cell
+		; the column is complete: it joins the ring
+		ld			a, 0xFF
+		ld			[WK_PNT_RC], a
+		ld			hl, [WK_RING_TO]
+		ld			de, 8
 		add			hl, de
 		ld			[WK_RING_TO], hl
-		; if TO - FROM > 512: FROM = TO - 512 (oldest chunk fell out)
 		ld			de, [WK_RING_FROM]
 		or			a, a
 		sbc			hl, de
 		ld			de, 512
 		or			a, a
 		sbc			hl, de
-		jr			c, ext_r_loop
-		jr			z, ext_r_loop
+		jp			c, ps_right
+		jp			z, ps_right
 		ld			hl, [WK_RING_TO]
 		ld			de, 512
 		or			a, a
 		sbc			hl, de
 		ld			[WK_RING_FROM], hl
-		jr			ext_r_loop
-	ext_r_done:
-
-		; --- extend the ring to the left ---
-		; NEED = (camX > RING_LOOKAHEAD) ? camX - RING_LOOKAHEAD : 0
+		jp			ps_right
+	ps_r_drop:
+		ld			a, 0xFF
+		ld			[WK_PNT_RC], a
+	; ---------- left edge (top-down) ----------
+	ps_left:
+		ld			a, [WK_PNT_LC]
+		cp			a, 0xFF
+		jr			nz, ps_l_paint
+		; NEED_L = (camX > RING_LOOKAHEAD) ?
+		;          camX - RING_LOOKAHEAD : 0
 		ld			hl, [WK_CAMX]
 		ld			de, RING_LOOKAHEAD + 1
 		or			a, a
 		sbc			hl, de
-		jr			c, need_l_zero		; camX <= RING_LOOKAHEAD
+		jr			c, ps_l_zero
 		ld			hl, [WK_CAMX]
 		ld			de, RING_LOOKAHEAD
 		or			a, a
 		sbc			hl, de
-		jr			need_l_set
-	need_l_zero:
+		jr			ps_l_have
+	ps_l_zero:
 		ld			hl, 0
-	need_l_set:
+	ps_l_have:
 		ld			[WK_NEED], hl
-	ext_l_loop:
 		ld			hl, [WK_RING_FROM]
 		ld			de, [WK_NEED]
 		or			a, a
 		sbc			hl, de
-		jr			z, ext_l_done		; FROM == NEED
-		jr			c, ext_l_done		; FROM < NEED (safety; cannot happen)
+		jp			z, ps_done		; FROM == NEED_L
+		jp			c, ps_done		; FROM < NEED_L (safety)
 		ld			hl, [WK_RING_FROM]
-		ld			de, 64
+		call		x_to_col
+		dec			a
+		ld			[WK_PNT_LC], a
+		xor			a, a
+		ld			[WK_PNT_LR], a
+	ps_l_paint:
+		; the column must still sit exactly west of FROM
+		ld			a, [WK_PNT_LC]
+		ld			[WK_COLIDX], a
+		inc			a
+		ld			l, a
+		ld			h, 0
+		add			hl, hl
+		add			hl, hl
+		add			hl, hl		; HL = (column + 1) * 8
+		ld			de, [WK_RING_FROM]
+		or			a, a
+		sbc			hl, de
+		jr			nz, ps_l_drop
+		call		fetch_column
+		call		col_ring_pos
+	ps_l_cell:
+		ld			a, [WK_PNT_BUD]
+		or			a, a
+		ret			z
+		dec			a
+		ld			[WK_PNT_BUD], a
+		ld			a, [WK_PNT_LR]
+		ld			[WK_R_RY], a
+		ld			l, a
+		ld			h, 0
+		ld			de, WK_COLBUF
+		add			hl, de
+		ld			a, [hl]
+		ld			[WK_R_COL], a
+		call		copy_tile_cell
+		ld			a, [WK_PNT_LR]
+		inc			a
+		ld			[WK_PNT_LR], a
+		cp			a, MAP_ROWS
+		jr			nz, ps_l_cell
+		; the column is complete: it joins the ring
+		ld			a, 0xFF
+		ld			[WK_PNT_LC], a
+		ld			hl, [WK_RING_FROM]
+		ld			de, 8
 		or			a, a
 		sbc			hl, de
 		ld			[WK_RING_FROM], hl
-		push		hl
-		call		draw_chunk
-		pop			hl
-		; if TO - FROM > 512: TO = FROM + 512
 		ld			hl, [WK_RING_TO]
 		ld			de, [WK_RING_FROM]
 		or			a, a
@@ -1572,16 +1826,20 @@ update_camera::
 		ld			de, 512
 		or			a, a
 		sbc			hl, de
-		jr			c, ext_l_loop
-		jr			z, ext_l_loop
+		jp			c, ps_left
+		jp			z, ps_left
 		ld			hl, [WK_RING_FROM]
 		ld			de, 512
 		add			hl, de
 		ld			[WK_RING_TO], hl
-		jr			ext_l_loop
-	ext_l_done:
+		jp			ps_left
+	ps_l_drop:
+		ld			a, 0xFF
+		ld			[WK_PNT_LC], a
+	ps_done:
 		ret
 		endscope
+
 
 ; -----------------------------------------------------------------------------
 ;	Sprite mode 3 setup.
@@ -2565,6 +2823,33 @@ load_area::
 		rr			l
 		ld			a, l
 		ld			[WK_COLS], a
+		; VER 1.5.2: copy this area's animated-column list
+		; (precomputed by gen_maps.py; anim_cols_table in
+		; bank 2, 32-byte stride) for the tile animator,
+		; and park the sweep until the next phase change.
+		ld			a, [WK_AREA]
+		ld			l, a
+		ld			h, 0
+		add			hl, hl
+		add			hl, hl
+		add			hl, hl
+		add			hl, hl
+		add			hl, hl		; HL = area * 32
+		ld			de, ANIM_COLS_TABLE
+		add			hl, de
+		ld			a, [hl]		; the list length
+		ld			[WK_ANIM_NCOLS], a
+		inc			hl
+		ld			de, WK_ANIM_COLS
+		ld			c, a
+		ld			b, 0
+		or			a, a
+		jr			z, la_ac_done
+		ldir
+	la_ac_done:
+		ld			a, 0xFF
+		ld			[WK_ANIM_IDX], a
+		ld			[WK_ANIM_COL], a
 		; --- build WK_COLTOP: for every column, the top of
 		; its first solid tile (0xFF when it has none) ---
 		ld			hl, [WK_MAPPTR]
@@ -2618,7 +2903,7 @@ load_area::
 		ld			a, [WK_EN_I]
 		dec			a
 		ld			[WK_EN_I], a
-		jr			nz, la_col_loop
+		jp			nz, la_col_loop	; (jp: the VER 1.5.2 anim scan below la_store pushed this out of jr range)
 		pop			hl				; enemy table
 		call		init_enemies
 		; VER 1.4: resolve this area's chest (if any) and
@@ -5420,6 +5705,12 @@ update_player::
 		jr			c, up_warp_now
 		ld			a, WARP_ANIM_FRAMES
 		ld			[WK_WARP_ANIM], a
+		xor			a, a
+		ld			[WK_INV_T], a	; VER 1.5.2: the world is frozen
+								; during the warp animation and no new
+								; damage can land; a leftover
+								; invincibility timer would only make
+								; the scaling player blink (pl_alive).
 		ret
 	up_warp_now:
 		jp			do_warp
@@ -5883,15 +6174,14 @@ update_sprite::
 	plw_have_i:
 		ld			l, a
 		ld			h, 0
-		push		hl
-		ld			de, warp_dy_table
-		add			hl, de
-		ld			e, [hl]		; E = the vertical drift (signed)
-		pop			hl
 		ld			de, warp_mg_table
 		add			hl, de
 		ld			a, [hl]
 		ld			[WK_WARP_MG], a
+		ld			de, 31
+		add			hl, de		; warp_dy_table follows warp_mg_table
+								; (both 31 entries; keep them adjacent)
+		ld			e, [hl]		; E = the vertical drift (signed)
 		ld			a, [WK_ANIM_TMP]
 		cp			a, HIDE_Y
 		jr			z, plw_y_done	; hidden (invincibility blink)
@@ -5904,7 +6194,13 @@ update_sprite::
 		ld			e, a
 		ld			a, 16
 		sub			a, e
-		rrca					; (16 - MG) / 2
+		srl			a			; VER 1.5.2: (16 - MG) / 2. This was
+								; rrca up to VER 1.5.1: a rotate, so an
+								; odd (16 - MG) wrapped bit 0 into bit 7
+								; and threw the player 128 dots right,
+								; off screen, on every odd-MG frame --
+								; the visible flicker of the warp
+								; animation (see PROGRESS.md).
 		add			a, c
 		ld			c, a
 		jr			nc, plw_x_done
@@ -8003,7 +8299,7 @@ se_start::
 		add			a, a
 		ld			e, a
 		ld			d, 0
-		ld			hl, se_table
+		ld			hl, SE_TABLE
 		add			hl, de
 		ld			e, [hl]
 		inc			hl
@@ -8607,6 +8903,17 @@ respawn_town::
 ;	ending at the area edge when the window is near it (or
 ;	with the whole area when it is narrower than the ring).
 ; -----------------------------------------------------------------------------
+
+; -----------------------------------------------------------------------------
+; VER 1.5.2: build this area's animated-column list
+; (WK_ANIM_COLS / WK_ANIM_NCOLS) for the distributed tile
+; animator, and the animated-base-tile flag table
+; WK_ANIM_BASE (built once, on first use). Called from
+; reset_ring_current while the transition is blanked, so
+; the one-off map scan costs nothing visible. A column
+; enters the list when any of its cells holds an animated
+; base tile (the fast/slow table bases); the sweep then
+; only ever fetches listed columns.
 		scope		sc_reset_ring_current
 reset_ring_current::
 		; CAMX = clamp(playerX - 128, 0, WK_CAM_MAX)
@@ -8686,6 +8993,12 @@ reset_ring_current::
 		ld			[WK_T1], hl
 		jr			rrc_loop
 	rrc_done:
+		; VER 1.5.2: the ring was rebuilt synchronously;
+		; the distributed painter starts from no column
+		; in flight.
+		ld			a, 0xFF
+		ld			[WK_PNT_RC], a
+		ld			[WK_PNT_LC], a
 		; VER 1.5.1: the rebuild is complete; show the new
 		; area (a no-op write when the display was not
 		; blanked, e.g. at game start / respawn).
@@ -9334,13 +9647,14 @@ title_fill::
 		inc			hl
 		ld			a, 0xC0			; CMD = HMMV
 		ld			[hl], a
+		call		wait_cmd		; VER 1.5.2: wait at entry (see copy_tile_cell)
 		ld			a, 36
 		ld			b, 17
 		call		vdp_wreg
 		ld			hl, WK_CMDBUF
 		ld			bc, (11 << 8) | IO_VDP_PORT3
 		otir
-		call		wait_cmd
+		; (no trailing wait: VER 1.5.2, see above)
 		jr			tf_loop
 		endscope
 
@@ -9761,7 +10075,7 @@ menu_cont_str::
 clear_str::
 		defb		"CLEARED!", 0
 ver_str::
-		defb		"VER 1.5.1", 0
+		defb		"VER 1.5.2", 0
 
 ; -----------------------------------------------------------------------------
 ;	Title rectangles (VER 1.3.1: only the menu box is left;
@@ -9797,119 +10111,11 @@ msg_text::
 ;	period high, volume A, volume B), ended by a 0xFF byte.
 ;	Channel A carries the tones, channel B the noise.
 ; -----------------------------------------------------------------------------
-se_table::
-		defw		sed_jump, sed_swing, sed_kill, sed_damage
-		defw		sed_heal, sed_denied, sed_talk, sed_roar, sed_bhit
 
-sed_jump::
-		defb		0xBE, 0xFF
-		defb		0xA4, 0x01, 13, 0		; period 420, sweeping up
-		defb		0x68, 0x01, 13, 0		; 360
-		defb		0x2C, 0x01, 12, 0		; 300
-		defb		0xFA, 0x00, 12, 0		; 250
-		defb		0xCD, 0x00, 11, 0		; 205
-		defb		0xA5, 0x00, 10, 0		; 165
-		defb		0x82, 0x00, 9, 0		; 130
-		defb		0x64, 0x00, 8, 0		; 100
-		defb		0xFF
-
-sed_swing::
-		defb		0xAE, 6					; noise on channel B
-		defb		0x00, 0x00, 0, 14
-		defb		0x00, 0x00, 0, 12
-		defb		0x00, 0x00, 0, 10
-		defb		0x00, 0x00, 0, 7
-		defb		0x00, 0x00, 0, 4
-		defb		0x00, 0x00, 0, 2
-		defb		0xFF
-
-sed_kill::
-		defb		0xBE, 0xFF				; two-tone kill / coin jingle
-		defb		0x98, 0x00, 13, 0		; period 152
-		defb		0x98, 0x00, 13, 0
-		defb		0x98, 0x00, 12, 0
-		defb		0x65, 0x00, 13, 0		; period 101
-		defb		0x65, 0x00, 12, 0
-		defb		0x65, 0x00, 11, 0
-		defb		0x65, 0x00, 9, 0
-		defb		0x65, 0x00, 7, 0
-		defb		0xFF
-
-sed_damage::
-		defb		0xBE, 0xFF
-		defb		0xBC, 0x02, 14, 0		; period 700, sagging down
-		defb		0xD0, 0x02, 14, 0		; 720
-		defb		0xE4, 0x02, 13, 0		; 740
-		defb		0xF8, 0x02, 12, 0		; 760
-		defb		0x0C, 0x03, 11, 0		; 780
-		defb		0x20, 0x03, 10, 0		; 800
-		defb		0x34, 0x03, 8, 0		; 820
-		defb		0x48, 0x03, 6, 0		; 840
-		defb		0x5C, 0x03, 4, 0		; 860
-		defb		0x70, 0x03, 2, 0		; 880
-		defb		0xFF
-
-sed_heal::
-		defb		0xBE, 0xFF				; rising arpeggio C5 E5 G5 C6
-		defb		0xD6, 0x00, 12, 0		; period 214
-		defb		0xD6, 0x00, 12, 0
-		defb		0xD6, 0x00, 11, 0
-		defb		0xAA, 0x00, 12, 0		; 170
-		defb		0xAA, 0x00, 12, 0
-		defb		0xAA, 0x00, 11, 0
-		defb		0x8F, 0x00, 12, 0		; 143
-		defb		0x8F, 0x00, 12, 0
-		defb		0x8F, 0x00, 11, 0
-		defb		0x6B, 0x00, 12, 0		; 107
-		defb		0x6B, 0x00, 11, 0
-		defb		0x6B, 0x00, 9, 0
-		defb		0xFF
-
-sed_denied::
-		defb		0xBE, 0xFF				; two low buzzes
-		defb		0xC2, 0x01, 12, 0		; period 450
-		defb		0xC2, 0x01, 12, 0
-		defb		0xC2, 0x01, 0, 0
-		defb		0xC2, 0x01, 12, 0
-		defb		0xC2, 0x01, 12, 0
-		defb		0xC2, 0x01, 0, 0
-		defb		0xFF
-
-sed_talk::
-		defb		0xBE, 0xFF				; short confirmation blip
-		defb		0xFA, 0x00, 10, 0		; period 250
-		defb		0xFA, 0x00, 9, 0
-		defb		0xFA, 0x00, 7, 0
-		defb		0xFF
-
-sed_roar::
-		defb		0xBE, 0xFF				; M8: the boss's roar -- a low
-		defb		0xBC, 0x02, 13, 0		; growl sagging from period 700
-		defb		0xD0, 0x02, 13, 0		; 720
-		defb		0xE4, 0x02, 13, 0		; 740
-		defb		0xF8, 0x02, 12, 0		; 760
-		defb		0x0C, 0x03, 12, 0		; 780
-		defb		0x20, 0x03, 12, 0		; 800
-		defb		0x34, 0x03, 11, 0		; 820
-		defb		0x48, 0x03, 11, 0		; 840
-		defb		0x5C, 0x03, 11, 0		; 860
-		defb		0x70, 0x03, 10, 0		; 880
-		defb		0x84, 0x03, 10, 0		; 900
-		defb		0x98, 0x03, 10, 0		; 920
-		defb		0xAC, 0x03, 9, 0		; 940
-		defb		0xC0, 0x03, 9, 0		; 960
-		defb		0xD4, 0x03, 8, 0		; 980
-		defb		0xE8, 0x03, 7, 0		; 1000
-		defb		0xFF
-
-sed_bhit::
-		defb		0xBE, 0xFF				; M8: a sword hit on the boss --
-		defb		0x78, 0x00, 14, 0		; a short metallic clang
-		defb		0x6E, 0x00, 13, 0		; period 110
-		defb		0x82, 0x00, 11, 0		; 130
-		defb		0x78, 0x00, 9, 0
-		defb		0x6E, 0x00, 7, 0
-		defb		0x82, 0x00, 5, 0
-		defb		0x78, 0x00, 3, 0
-		defb		0xFF
+; -----------------------------------------------------------------------------
+;	Sound effect data (M5) lives in bank 2 (data.asm) since
+;	VER 1.5.2 -- page 1 outgrew 16 KiB again. The sequencer
+;	reads it through WK_SE_PTR with bank 2 in the page-2
+;	window, the same arrangement as the BGM songs.
+; -----------------------------------------------------------------------------
 

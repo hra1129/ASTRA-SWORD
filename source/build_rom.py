@@ -16,7 +16,7 @@ import pathlib
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
-OUT = HERE.parent / "files" / "astra_sword_ver151.rom"
+OUT = HERE.parent / "files" / "astra_sword_ver152.rom"
 BANK = 8192
 TOTAL_BANKS = 64
 

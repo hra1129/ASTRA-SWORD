@@ -23,6 +23,7 @@
 		defb		"RPG1"			; signature (structural verification)
 
 		include		"tile_tables.inc"
+		include		"anim_cols.inc"
 		include		"palette.inc"
 
 ; =============================================================================
@@ -299,3 +300,126 @@ boss_pad::
 		defb		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
 		defb		24, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
 		defb		21, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
+
+; -----------------------------------------------------------------------------
+;	Sound effect data (M5), moved here in VER 1.5.2 (page 1
+;	outgrew 16 KiB). Format: mixer (R7), noise period (R6;
+;	0xFF = leave unchanged), then frames of (period low,
+;	period high, volume A, volume B), ended by a 0xFF byte.
+;	Channel A carries the tones, channel B the noise.
+; -----------------------------------------------------------------------------
+se_table::
+		defw		sed_jump, sed_swing, sed_kill, sed_damage
+		defw		sed_heal, sed_denied, sed_talk, sed_roar, sed_bhit
+
+sed_jump::
+		defb		0xBE, 0xFF
+		defb		0xA4, 0x01, 13, 0		; period 420, sweeping up
+		defb		0x68, 0x01, 13, 0		; 360
+		defb		0x2C, 0x01, 12, 0		; 300
+		defb		0xFA, 0x00, 12, 0		; 250
+		defb		0xCD, 0x00, 11, 0		; 205
+		defb		0xA5, 0x00, 10, 0		; 165
+		defb		0x82, 0x00, 9, 0		; 130
+		defb		0x64, 0x00, 8, 0		; 100
+		defb		0xFF
+
+sed_swing::
+		defb		0xAE, 6					; noise on channel B
+		defb		0x00, 0x00, 0, 14
+		defb		0x00, 0x00, 0, 12
+		defb		0x00, 0x00, 0, 10
+		defb		0x00, 0x00, 0, 7
+		defb		0x00, 0x00, 0, 4
+		defb		0x00, 0x00, 0, 2
+		defb		0xFF
+
+sed_kill::
+		defb		0xBE, 0xFF				; two-tone kill / coin jingle
+		defb		0x98, 0x00, 13, 0		; period 152
+		defb		0x98, 0x00, 13, 0
+		defb		0x98, 0x00, 12, 0
+		defb		0x65, 0x00, 13, 0		; period 101
+		defb		0x65, 0x00, 12, 0
+		defb		0x65, 0x00, 11, 0
+		defb		0x65, 0x00, 9, 0
+		defb		0x65, 0x00, 7, 0
+		defb		0xFF
+
+sed_damage::
+		defb		0xBE, 0xFF
+		defb		0xBC, 0x02, 14, 0		; period 700, sagging down
+		defb		0xD0, 0x02, 14, 0		; 720
+		defb		0xE4, 0x02, 13, 0		; 740
+		defb		0xF8, 0x02, 12, 0		; 760
+		defb		0x0C, 0x03, 11, 0		; 780
+		defb		0x20, 0x03, 10, 0		; 800
+		defb		0x34, 0x03, 8, 0		; 820
+		defb		0x48, 0x03, 6, 0		; 840
+		defb		0x5C, 0x03, 4, 0		; 860
+		defb		0x70, 0x03, 2, 0		; 880
+		defb		0xFF
+
+sed_heal::
+		defb		0xBE, 0xFF				; rising arpeggio C5 E5 G5 C6
+		defb		0xD6, 0x00, 12, 0		; period 214
+		defb		0xD6, 0x00, 12, 0
+		defb		0xD6, 0x00, 11, 0
+		defb		0xAA, 0x00, 12, 0		; 170
+		defb		0xAA, 0x00, 12, 0
+		defb		0xAA, 0x00, 11, 0
+		defb		0x8F, 0x00, 12, 0		; 143
+		defb		0x8F, 0x00, 12, 0
+		defb		0x8F, 0x00, 11, 0
+		defb		0x6B, 0x00, 12, 0		; 107
+		defb		0x6B, 0x00, 11, 0
+		defb		0x6B, 0x00, 9, 0
+		defb		0xFF
+
+sed_denied::
+		defb		0xBE, 0xFF				; two low buzzes
+		defb		0xC2, 0x01, 12, 0		; period 450
+		defb		0xC2, 0x01, 12, 0
+		defb		0xC2, 0x01, 0, 0
+		defb		0xC2, 0x01, 12, 0
+		defb		0xC2, 0x01, 12, 0
+		defb		0xC2, 0x01, 0, 0
+		defb		0xFF
+
+sed_talk::
+		defb		0xBE, 0xFF				; short confirmation blip
+		defb		0xFA, 0x00, 10, 0		; period 250
+		defb		0xFA, 0x00, 9, 0
+		defb		0xFA, 0x00, 7, 0
+		defb		0xFF
+
+sed_roar::
+		defb		0xBE, 0xFF				; M8: the boss's roar -- a low
+		defb		0xBC, 0x02, 13, 0		; growl sagging from period 700
+		defb		0xD0, 0x02, 13, 0		; 720
+		defb		0xE4, 0x02, 13, 0		; 740
+		defb		0xF8, 0x02, 12, 0		; 760
+		defb		0x0C, 0x03, 12, 0		; 780
+		defb		0x20, 0x03, 12, 0		; 800
+		defb		0x34, 0x03, 11, 0		; 820
+		defb		0x48, 0x03, 11, 0		; 840
+		defb		0x5C, 0x03, 11, 0		; 860
+		defb		0x70, 0x03, 10, 0		; 880
+		defb		0x84, 0x03, 10, 0		; 900
+		defb		0x98, 0x03, 10, 0		; 920
+		defb		0xAC, 0x03, 9, 0		; 940
+		defb		0xC0, 0x03, 9, 0		; 960
+		defb		0xD4, 0x03, 8, 0		; 980
+		defb		0xE8, 0x03, 7, 0		; 1000
+		defb		0xFF
+
+sed_bhit::
+		defb		0xBE, 0xFF				; M8: a sword hit on the boss --
+		defb		0x78, 0x00, 14, 0		; a short metallic clang
+		defb		0x6E, 0x00, 13, 0		; period 110
+		defb		0x82, 0x00, 11, 0		; 130
+		defb		0x78, 0x00, 9, 0
+		defb		0x6E, 0x00, 7, 0
+		defb		0x82, 0x00, 5, 0
+		defb		0x78, 0x00, 3, 0
+		defb		0xFF
